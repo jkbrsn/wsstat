@@ -27,7 +27,7 @@ grep -q 'GO_VERSION:' .github/workflows/quality-gates.yml || \
 for f in .github/workflows/*.yml; do
   while read -r v; do
     check "$f GO_VERSION" "$v"
-  done < <(sed -nE 's/^[[:space:]]*GO_VERSION:[[:space:]]*([0-9.]+).*$/\1/p' "$f")
+  done < <(sed -nE "s/^[[:space:]]*GO_VERSION:[[:space:]]*[\"']?([^\"'[:space:]#]*).*\$/\1/p" "$f")
 done
 
 # One Go tarball per snap platform; check each, and require both amd64 and arm64.
