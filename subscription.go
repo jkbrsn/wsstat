@@ -39,8 +39,8 @@ type subscriptionMatcher func(messageType int, data []byte, decoded any) bool
 type SubscriptionOptions struct {
 	// ID can be provided to preassign a human-readable identifier. If empty, WSStat
 	// allocates an incremental identifier that never matches an ID already used on the
-	// WSStat. Subscribe returns ErrDuplicateSubscriptionID when ID matches a live
-	// subscription; reusing the ID of one that has ended replaces its stats in Result.
+	// WSStat. Reusing the ID of a subscription that has ended replaces its stats in
+	// Result.
 	ID string
 
 	// MessageType and Payload describe the initial frame sent to initiate the subscription.
@@ -504,7 +504,7 @@ func (ws *WSStat) registerSubscription(state *subscriptionState) (*Subscription,
 			state.id = ws.newSubscriptionID()
 		}
 	} else if _, live := ws.subscriptions[state.id]; live {
-		return nil, ErrDuplicateSubscriptionID
+		return nil, errDuplicateSubscriptionID
 	}
 	// Reusing an ended subscription's ID replaces its archived stats.
 	delete(ws.subscriptionArchive, state.id)

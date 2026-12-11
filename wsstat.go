@@ -76,10 +76,12 @@ var (
 	// would leave the dispatcher unable to tell whose frame is whose. See Subscribe.
 	ErrSubscriptionConflict = errors.New(
 		"wsstat: a connection supports only one subscription")
-	// ErrDuplicateSubscriptionID is returned by Subscribe when SubscriptionOptions.ID matches a
-	// live subscription on the same WSStat.
-	ErrDuplicateSubscriptionID = errors.New("wsstat: subscription ID already in use")
 )
+
+// errDuplicateSubscriptionID is returned by Subscribe when SubscriptionOptions.ID matches a
+// live subscription. Unexported while ErrSubscriptionConflict keeps external callers to one
+// live subscription, which makes it unreachable for them.
+var errDuplicateSubscriptionID = errors.New("wsstat: subscription ID already in use")
 
 // documentedDefaultHeaders lists the known headers the WebSocket library sets by default.
 var documentedDefaultHeaders = map[string][]string{

@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
-- (lib) `Subscribe` returns the new `ErrDuplicateSubscriptionID` sentinel when `SubscriptionOptions.ID` matches a live subscription on the same `WSStat`. Reusing the ID of an ended subscription still works and replaces its stats.
 
 ### Changed
 

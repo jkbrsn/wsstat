@@ -608,7 +608,7 @@ func TestSubscribeRejectsDuplicateID(t *testing.T) {
 	live, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
 	require.NoError(t, err)
 	_, err = ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
-	require.ErrorIs(t, err, ErrDuplicateSubscriptionID, "live ID")
+	require.ErrorIs(t, err, errDuplicateSubscriptionID, "live ID")
 
 	live.Cancel()
 	<-live.Done()
