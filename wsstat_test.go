@@ -1562,22 +1562,21 @@ func TestRaceConditionOnClose(t *testing.T) {
 			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
-			// Send multiple messages concurrently to fill the write buffer
+			// Send multiple messages concurrently to fill the write buffer. The start
+			// barrier releases the sender together with Close, so the close lands while
+			// messages are still being sent: the window where writePump used to access
+			// ws.conn after it had been set to nil.
+			start := make(chan struct{})
 			done := make(chan bool)
 			go func() {
+				<-start
 				for j := range 10 {
-					msg := fmt.Appendf(nil, "test message %d", j)
-					ws.WriteMessage(TextMessage, msg)
-					// Small delay to allow some messages to be sent
-					time.Sleep(time.Microsecond)
+					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "test message %d", j))
 				}
 				close(done)
 			}()
 
-			// Close immediately while messages are still being sent
-			// This should trigger the race condition where writePump tries to access
-			// ws.conn after it's been set to nil
-			time.Sleep(time.Microsecond * 100)
+			close(start)
 			ws.Close()
 
 			// Wait for the sender goroutine to finish
@@ -1606,16 +1605,18 @@ func TestRaceConditionWithSubscription(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			// Send messages rapidly
-			go func() {
+			// Send messages rapidly and read from the subscription; the start barrier
+			// releases both together with Close, so the close lands mid-traffic.
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				<-start
 				for j := range 5 {
 					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "sub message %d", j))
-					time.Sleep(time.Microsecond * 10)
 				}
-			}()
-
-			// Try to read from subscription
-			go func() {
+			})
+			wg.Go(func() {
+				<-start
 				for range 3 {
 					select {
 					case <-sub.Updates():
@@ -1624,11 +1625,12 @@ func TestRaceConditionWithSubscription(t *testing.T) {
 						return
 					}
 				}
-			}()
+			})
 
 			// Close while subscription is active
-			time.Sleep(time.Microsecond * 50)
+			close(start)
 			ws.Close()
+			wg.Wait()
 		})
 	}
 }
@@ -1642,20 +1644,21 @@ func TestConcurrentWritesAndClose(t *testing.T) {
 			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
-			// Multiple writers
+			// Multiple writers, released together with Close by the start barrier
+			start := make(chan struct{})
+			var wg sync.WaitGroup
 			for j := range 3 {
-				go func(id int) {
+				wg.Go(func() {
+					<-start
 					for k := range 5 {
-						msg := fmt.Appendf(nil, "writer %d msg %d", id, k)
-						ws.WriteMessage(TextMessage, msg)
-						time.Sleep(time.Microsecond * 5)
+						ws.WriteMessage(TextMessage, fmt.Appendf(nil, "writer %d msg %d", j, k))
 					}
-				}(j)
+				})
 			}
 
-			// Close after a very short delay
-			time.Sleep(time.Microsecond * 20)
+			close(start)
 			ws.Close()
+			wg.Wait()
 		})
 	}
 }
@@ -1684,22 +1687,27 @@ func TestRaceExtractResultDuringClose(t *testing.T) {
 			require.NoError(t, err)
 
 			var wg sync.WaitGroup
+			// The start barrier releases the writer and extractors together with Close.
+			start := make(chan struct{})
 
 			// Writer to populate timings concurrently with the extractors.
 			wg.Go(func() {
+				<-start
 				for j := range 10 {
 					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "msg %d", j))
-					time.Sleep(time.Microsecond * 5)
 				}
 			})
 
 			// Extractors hammer ExtractResult so a calculate/copy overlaps Close's finalize.
 			stop := make(chan struct{})
 			for range 3 {
-				wg.Go(func() { hammerExtractResult(ws, stop) })
+				wg.Go(func() {
+					<-start
+					hammerExtractResult(ws, stop)
+				})
 			}
 
-			time.Sleep(time.Microsecond * 50)
+			close(start)
 			ws.Close()
 			close(stop)
 			wg.Wait()
