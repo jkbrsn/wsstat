@@ -90,11 +90,12 @@ type SubscriptionMessage struct {
 type subscriptionState struct {
 	id string
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	mu     sync.Mutex
-	closed bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	stopWatch func() bool // unregisters the caller-context watch; nil without one
+	done      chan struct{}
+	mu        sync.Mutex
+	closed    bool
 
 	matcher subscriptionMatcher
 	decoder subscriptionDecoder
@@ -195,13 +196,12 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 	}
 
 	combinedCtx, cancel := context.WithCancel(ws.ctx)
-	done := make(chan struct{})
 
 	state := &subscriptionState{
 		matcher: opts.matcher,
 		decoder: opts.decoder,
 		buffer:  make(chan SubscriptionMessage, bufferSize),
-		done:    done,
+		done:    make(chan struct{}),
 		cancel:  cancel,
 		ctx:     combinedCtx,
 		id:      opts.ID,
@@ -219,15 +219,15 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		return nil, err
 	}
 
-	// Ensure caller-provided context cancels the subscription if terminated early.
+	// Ensure caller-provided context cancels the subscription if terminated early. The stop
+	// func is installed under mu so finalize either sees it or has already run, in which case
+	// there is nothing left to watch.
 	if ctx != nil {
-		go func(c context.Context, cancel func()) {
-			select {
-			case <-c.Done():
-				cancel()
-			case <-done:
-			}
-		}(ctx, cancel)
+		state.mu.Lock()
+		if !state.closed {
+			state.stopWatch = context.AfterFunc(ctx, cancel)
+		}
+		state.mu.Unlock()
 	}
 
 	go ws.watchSubscription(state)
@@ -546,7 +546,12 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 	counts := state.loadCounts()
 	buffer := state.buffer
 	done := state.done
+	stopWatch := state.stopWatch
 	state.mu.Unlock()
+
+	if stopWatch != nil {
+		stopWatch()
+	}
 
 	if buffer != nil {
 		close(buffer)

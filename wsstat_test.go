@@ -977,6 +977,27 @@ func TestSubscriptionCancelWithoutTraffic(t *testing.T) {
 	}
 }
 
+// TestSubscriptionEndsOnContextCancel verifies that canceling the context passed to Subscribe
+// tears the subscription down like Cancel: Done closes and the stats report a nil Error.
+func TestSubscriptionEndsOnContextCancel(t *testing.T) {
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	sub, err := ws.Subscribe(ctx, SubscriptionOptions{})
+	require.NoError(t, err)
+
+	cancel()
+	select {
+	case <-sub.Done():
+	case <-time.After(time.Second):
+		t.Fatal("subscription did not end on context cancel")
+	}
+	stats := ws.ExtractResult().Subscriptions[sub.ID]
+	assert.NoError(t, stats.Error)
+}
+
 // TestSubscriptionCloseReportsNilError pins the meaning of a Close-initiated end: like Cancel,
 // it reports a nil Error. Close used to race three finalizers (the context watcher with nil,
 // Close's own loop with context.Canceled, and the read pump with the close-echo CloseError),
