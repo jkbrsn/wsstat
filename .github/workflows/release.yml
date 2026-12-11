@@ -189,15 +189,31 @@ jobs:
 
           echo "Computed tag: $TAG (prerelease=$IS_PRE)"
 
-      - name: Build
+      - name: Build (all OS/arch pairs)
         shell: bash
-        run: make build VERSION_LABEL=${{ steps.compute_tag.outputs.version_label }}
+        env:
+          CGO_ENABLED: "0"
+        run: make build-all VERSION_LABEL=${{ steps.compute_tag.outputs.version_label }}
 
-      - name: Rename binary with tag
+      - name: Name binaries with tag and write checksums
         shell: bash
+        working-directory: ./bin
+        env:
+          TAG: ${{ steps.compute_tag.outputs.tag }}
         run: |
-          mv ./bin/wsstat ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}
-          ls -lh ./bin/
+          set -euo pipefail
+          # build-all emits wsstat-<os>-<arch>; release assets are wsstat-<tag>-<os>-<arch>.
+          for f in wsstat-*-*; do
+            pair=${f#wsstat-}
+            ext=""
+            [[ "$pair" == windows-* ]] && ext=".exe"
+            mv "$f" "wsstat-${TAG}-${pair}${ext}"
+          done
+          # Deprecated pre-multi-arch asset name (linux/amd64), kept for existing links.
+          cp "wsstat-${TAG}-linux-amd64" "wsstat-${TAG}"
+          sha256sum "wsstat-${TAG}"* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -lh
 
       - name: Reconcile release tag (local + remote)
         shell: bash
@@ -300,8 +316,11 @@ jobs:
           body:             ${{ steps.compute_tag.outputs.is_prerelease == 'true'
                               && steps.git-cliff-rc.outputs.content
                               || steps.git-cliff-final.outputs.content }}
-          files:            ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}
+          files: |
+            ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}*
+            ./bin/SHA256SUMS
           prerelease:       ${{ steps.compute_tag.outputs.is_prerelease }}
+          fail_on_unmatched_files: true
           overwrite_files:  true  # rerun resilience
           make_latest:      ${{ steps.compute_tag.outputs.is_prerelease == 'false' }}  # finals only
         env:

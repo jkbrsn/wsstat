@@ -81,51 +81,28 @@ The snap is listed here: [snapcraft.io/wsstat](https://snapcraft.io/wsstat)
 
 #### Binary
 
-Prebuilt release binaries are currently published for **Linux/amd64 only**. On other platforms, build from source (see [macOS and Windows](#macos-and-windows) below).
+Each [release](https://github.com/jkbrsn/wsstat/releases) publishes static binaries named `wsstat-<tag>-<os>-<arch>` for Linux (`386`, `amd64`, `arm64`), macOS (`amd64`, `arm64`) and Windows (`386`, `amd64`, `arm64`; with an `.exe` suffix), plus a `SHA256SUMS` file. The old `wsstat-<tag>` asset name (Linux/amd64) is still published but deprecated; use `wsstat-<tag>-linux-amd64` instead.
 
-##### Linux
-
-Download the binary from the latest release (`amd64`) on [the release page](https://github.com/jkbrsn/wsstat/releases):
+Download the binary for your platform and the checksums, then verify:
 
 ```sh
-wget https://github.com/jkbrsn/wsstat/releases/download/<tag>/wsstat-<tag>
+TAG=<tag>; ASSET=wsstat-$TAG-linux-amd64  # or e.g. wsstat-$TAG-darwin-arm64
+wget https://github.com/jkbrsn/wsstat/releases/download/$TAG/$ASSET
+wget https://github.com/jkbrsn/wsstat/releases/download/$TAG/SHA256SUMS
+grep " $ASSET\$" SHA256SUMS | sha256sum -c  # macOS: ... | shasum -a 256 -c
 ```
 
-Make the binary executable:
+On Linux and macOS, make it executable and move it into your `PATH`:
 
 ```sh
-chmod +x wsstat
+chmod +x "$ASSET"
+sudo mv "$ASSET" /usr/local/bin/wsstat  # system-wide
+mv "$ASSET" ~/bin/wsstat  # user-specific, ensure ~/bin is in your PATH
 ```
 
-Move the binary to a directory in your `PATH`:
+On Windows, rename the binary to `wsstat.exe`, place it in a directory of your choice, and add that directory to your `PATH`.
 
-```sh
-sudo mv wsstat /usr/local/bin/wsstat  # system-wide
-mv wsstat ~/bin/wsstat  # user-specific, ensure ~/bin is in your PATH
-```
-
-##### macOS and Windows
-
-Currently not actively supported, but you may build and try it yourself:
-
-```sh
-git clone https://github.com/jkbrsn/wsstat.git
-cd wsstat
-make build-all
-
-# Binary ends up in ./bin/wsstat-<OS>-<ARCH>
-```
-
-Then for Windows:
-
-1. Place the binary in a directory of your choice and add the directory to your `PATH` environment variable.
-2. Rename the binary to `wsstat.exe` for convenience.
-3. You should now be able to run `wsstat` from the command prompt or PowerShell.
-
-For macOS:
-
-1. Make the binary executable: `chmod +x wsstat-darwin-<ARCH>`
-2. Move the binary to a directory in your `PATH`: `sudo mv wsstat-darwin-<ARCH> /usr/local/bin/wsstat`
+To build all platforms from source instead, run `make build-all` in a clone; binaries end up in `./bin/wsstat-<os>-<arch>`.
 
 ### Usage
 

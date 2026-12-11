@@ -51,7 +51,7 @@ build-all: build-multi
 
 build-multi:
 	@echo "==> Building binaries for all target OS/Arch pairs"
-	$(foreach PAIR,$(TARGETS), $(MAKE) --no-print-directory build-os-arch OS_ARCH=$(PAIR);)
+	$(foreach PAIR,$(TARGETS), $(MAKE) --no-print-directory build-os-arch OS_ARCH=$(PAIR) &&) true
 
 build-os-arch:
 	@GOOS=$(firstword $(subst /, ,$(OS_ARCH))) \
