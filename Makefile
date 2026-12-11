@@ -61,7 +61,7 @@ build-os-arch:
 clean:
 	@echo "==> Cleaning build artifacts and lint cache"
 	rm -rf bin/*
-	@golangci-lint cache clean
+	-@golangci-lint cache clean
 
 fmt:
 	@echo "==> Formatting code"
