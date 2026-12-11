@@ -17,7 +17,9 @@ discriminated by `type`.
 | `response`             | `measure` with a payload            | decoded response body |
 | `subscription_summary` | `stream` (periodic + final)         | per-subscription counts and timing |
 | `subscription_message` | `stream`, one per inbound frame     | streamed live |
-| `subscription_error`   | `stream`, one per per-frame error   | decode failure or the read error that ended the stream |
+| `subscription_error`   | `stream`, one per per-frame error   | decode failure or the read error that ended the stream; not for a normal close |
+| `ping_reply`           | `ping`, one per ping                | `rtt_ms` on a pong; `lost` + `error` on a miss |
+| `ping_summary`         | `ping`, final record                | sent/received/loss and RTT aggregates |
 | `check_report`         | `check`, one per run                | ordered check catalog + per-status counts |
 | `error`                | any mode, runtime failure           | written to stdout so the stream stays parseable |
 
@@ -29,19 +31,27 @@ unit**:
 - A breaking change to *any* record (a removed/renamed field, or a changed value shape)
   bumps the version for *all* records: `1.0` -> `2.0`.
 - Additive fields (new optional keys) do **not** bump the version.
+- New record types are additive too: consumers must ignore records whose `type` they do not
+  recognize.
 
 Because additive growth keeps the same version, this schema is intentionally **open**:
 it does not set `additionalProperties: false`, so output that has gained new optional
 fields still validates against the published `1.x` document. Validate the fields you
 depend on; do not assume the set is closed.
 
-Optional fields added within `1.0`:
+Additions within `1.0`:
 
+- `ping_reply`, `ping_summary` records: `ping` mode.
+- `check_report` record: `check` mode.
+- `subscription_error` record: per-frame stream errors, previously plain text on stderr.
 - `target.tls.curve`, `target.tls.hello_retry_request`: negotiated TLS key-exchange group and
   whether the server sent a HelloRetryRequest.
-- `subscription_error` record: per-frame stream errors, previously plain text on stderr.
 - `subscriptions[].dropped` on `subscription_summary`: frames discarded on a full delivery
   buffer.
+
+When a stream ends on an abrupt close, the failure appears three times: as a
+`subscription_error` record, in the summary's `subscriptions[].error`, and in the final
+`error` record. Key on the final `error` record for the run outcome.
 
 ### Timing precision
 
