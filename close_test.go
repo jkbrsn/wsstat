@@ -224,14 +224,71 @@ func TestWriteMessageFragmentedEmpty(t *testing.T) {
 	assert.Contains(t, err.Error(), "no fragments")
 }
 
-// TestCloseWithInvalidReason asserts CloseWith rejects a close reason that is not valid UTF-8
-// (RFC 6455 §5.5.1 requires the reason to be UTF-8) without initiating the close.
-func TestCloseWithInvalidReason(t *testing.T) {
-	ws := New()
-	err := ws.CloseWith(1000, string([]byte{0xff, 0xfe}))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "UTF-8")
-	assert.False(t, ws.closed.Load(), "a rejected CloseWith must not close the instance")
+// TestCloseWith verifies that CloseWith sends the chosen close code and reason in the closing
+// handshake, and that it validates its arguments.
+func TestCloseWith(t *testing.T) {
+	t.Run("sends chosen code and reason", func(t *testing.T) {
+		gotErr := make(chan error, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			for {
+				if _, _, err := conn.Read(r.Context()); err != nil {
+					gotErr <- err
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
+		ws := New()
+		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+		require.NoError(t, ws.CloseWith(int(websocket.StatusGoingAway), "bye"))
+
+		select {
+		case err := <-gotErr:
+			assert.Equal(t, websocket.StatusGoingAway, websocket.CloseStatus(err))
+			var ce websocket.CloseError
+			require.ErrorAs(t, err, &ce)
+			assert.Equal(t, "bye", ce.Reason)
+		case <-time.After(2 * time.Second):
+			t.Fatal("server never observed the close frame")
+		}
+	})
+
+	t.Run("rejects invalid code", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		defer ws.Close()
+		assert.Error(t, ws.CloseWith(999, ""))
+		assert.Error(t, ws.CloseWith(int(websocket.StatusAbnormalClosure), "")) // 1006, local-only
+	})
+
+	t.Run("rejects over-long reason", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		defer ws.Close()
+		assert.Error(t, ws.CloseWith(int(websocket.StatusNormalClosure), strings.Repeat("x", 124)))
+	})
+
+	t.Run("returns ErrClosed after close", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		ws.Close()
+		assert.ErrorIs(t, ws.CloseWith(int(websocket.StatusNormalClosure), ""), ErrClosed)
+	})
+	t.Run("rejects invalid UTF-8 reason", func(t *testing.T) {
+		// RFC 6455 section 5.5.1 requires the reason to be UTF-8; reject it without closing.
+		ws := New()
+		err := ws.CloseWith(1000, string([]byte{0xff, 0xfe}))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "UTF-8")
+		assert.False(t, ws.closed.Load(), "a rejected CloseWith must not close the instance")
+	})
 }
 
 // rawFrame is a decoded RFC 6455 frame captured off the wire.

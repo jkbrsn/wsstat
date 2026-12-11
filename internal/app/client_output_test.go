@@ -44,15 +44,7 @@ func TestColorModeControlsOutput(t *testing.T) {
 
 	t.Run("auto respects NO_COLOR", func(t *testing.T) {
 		client := &Client{colorMode: "auto"}
-		prev, hadEnv := os.LookupEnv("NO_COLOR")
-		require.NoError(t, os.Setenv("NO_COLOR", "1"))
-		defer func() {
-			if hadEnv {
-				_ = os.Setenv("NO_COLOR", prev)
-			} else {
-				_ = os.Unsetenv("NO_COLOR")
-			}
-		}()
+		t.Setenv("NO_COLOR", "1")
 
 		output := captureStdoutFrom(t, func() error {
 			return client.PrintRequestDetails(result)
@@ -74,15 +66,7 @@ func TestColorEnabled(t *testing.T) {
 
 	t.Run("auto mode with NO_COLOR", func(t *testing.T) {
 		client := &Client{colorMode: "auto"}
-		prev, hadEnv := os.LookupEnv("NO_COLOR")
-		require.NoError(t, os.Setenv("NO_COLOR", "1"))
-		defer func() {
-			if hadEnv {
-				_ = os.Setenv("NO_COLOR", prev)
-			} else {
-				_ = os.Unsetenv("NO_COLOR")
-			}
-		}()
+		t.Setenv("NO_COLOR", "1")
 		assert.False(t, client.colorEnabled())
 	})
 

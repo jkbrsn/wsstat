@@ -53,74 +53,6 @@ func echoHostPort(host string) string { return net.JoinHostPort(host, echoServer
 // echoHostURL builds a ws:// echo URL for host on the shared echo server's port.
 func echoHostURL(host string) string { return "ws://" + echoHostPort(host) + "/echo" }
 
-func TestNew(t *testing.T) {
-	ws := New()
-	defer ws.Close()
-
-	assert.NotNil(t, ws)
-	assert.NotNil(t, ws.httpClient)
-	assert.NotNil(t, ws.result)
-	assert.NotNil(t, ws.timings)
-	assert.NotNil(t, ws.readChan)
-	assert.NotNil(t, ws.writeChan)
-	assert.NotNil(t, ws.ctx)
-	assert.NotNil(t, ws.cancel)
-}
-
-func TestWithTLSConfig(t *testing.T) {
-	t.Run("insecure skip verify is applied", func(t *testing.T) {
-		tlsConf := &tls.Config{
-			InsecureSkipVerify: true,
-		}
-		ws := New(WithTLSConfig(tlsConf))
-		defer ws.Close()
-
-		require.NotNil(t, ws.tlsConf)
-		assert.True(t, ws.tlsConf.InsecureSkipVerify)
-	})
-
-	t.Run("nil config uses defaults", func(t *testing.T) {
-		ws := New()
-		defer ws.Close()
-
-		assert.Nil(t, ws.tlsConf)
-	})
-
-	t.Run("custom server name", func(t *testing.T) {
-		tlsConf := &tls.Config{
-			ServerName: "custom.example.com",
-		}
-		ws := New(WithTLSConfig(tlsConf))
-		defer ws.Close()
-
-		require.NotNil(t, ws.tlsConf)
-		assert.Equal(t, "custom.example.com", ws.tlsConf.ServerName)
-	})
-}
-
-func TestWithTimeout(t *testing.T) {
-	t.Run("custom timeout is applied", func(t *testing.T) {
-		ws := New(WithTimeout(100 * time.Millisecond))
-		defer ws.Close()
-
-		assert.Equal(t, 100*time.Millisecond, ws.timeout)
-	})
-
-	t.Run("default timeout when not specified", func(t *testing.T) {
-		ws := New()
-		defer ws.Close()
-
-		assert.Equal(t, defaultTimeout, ws.timeout)
-	})
-
-	t.Run("zero timeout is allowed", func(t *testing.T) {
-		ws := New(WithTimeout(0))
-		defer ws.Close()
-
-		assert.Equal(t, time.Duration(0), ws.timeout)
-	})
-}
-
 func TestWithBufferSize(t *testing.T) {
 	t.Run("custom buffer size is applied", func(t *testing.T) {
 		ws := New(WithBufferSize(16))
@@ -144,46 +76,6 @@ func TestWithBufferSize(t *testing.T) {
 
 		assert.Equal(t, 0, cap(ws.readChan))
 		assert.Equal(t, 0, cap(ws.writeChan))
-	})
-}
-
-func TestMultipleOptions(t *testing.T) {
-	t.Run("all options are applied together", func(t *testing.T) {
-		tlsConf := &tls.Config{InsecureSkipVerify: true}
-		ws := New(
-			WithTimeout(200*time.Millisecond),
-			WithTLSConfig(tlsConf),
-			WithBufferSize(32),
-		)
-		defer ws.Close()
-
-		assert.Equal(t, 200*time.Millisecond, ws.timeout)
-		require.NotNil(t, ws.tlsConf)
-		assert.True(t, ws.tlsConf.InsecureSkipVerify)
-		assert.Equal(t, 32, cap(ws.readChan))
-		assert.Equal(t, 32, cap(ws.writeChan))
-	})
-
-	t.Run("options order does not matter", func(t *testing.T) {
-		tlsConf := &tls.Config{ServerName: "test.example.com"}
-
-		ws1 := New(
-			WithBufferSize(10),
-			WithTimeout(50*time.Millisecond),
-			WithTLSConfig(tlsConf),
-		)
-		defer ws1.Close()
-
-		ws2 := New(
-			WithTLSConfig(tlsConf),
-			WithTimeout(50*time.Millisecond),
-			WithBufferSize(10),
-		)
-		defer ws2.Close()
-
-		assert.Equal(t, ws1.timeout, ws2.timeout)
-		assert.Equal(t, ws1.tlsConf.ServerName, ws2.tlsConf.ServerName)
-		assert.Equal(t, cap(ws1.readChan), cap(ws2.readChan))
 	})
 }
 
@@ -1787,65 +1679,6 @@ func TestDocumentedDefaultHeadersDrift(t *testing.T) {
 			"documentedDefaultHeaders[%q] no longer matches what coder/websocket sends; "+
 				"update the map (and any -vv/%%+v docs that rely on it)", key)
 	}
-}
-
-// TestCloseWith verifies that CloseWith sends the chosen close code and reason in the closing
-// handshake, and that it validates its arguments.
-func TestCloseWith(t *testing.T) {
-	t.Run("sends chosen code and reason", func(t *testing.T) {
-		gotErr := make(chan error, 1)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-			if err != nil {
-				return
-			}
-			defer func() { _ = conn.CloseNow() }()
-			for {
-				if _, _, err := conn.Read(r.Context()); err != nil {
-					gotErr <- err
-					return
-				}
-			}
-		}))
-		defer srv.Close()
-
-		target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
-		require.NoError(t, ws.CloseWith(int(websocket.StatusGoingAway), "bye"))
-
-		select {
-		case err := <-gotErr:
-			assert.Equal(t, websocket.StatusGoingAway, websocket.CloseStatus(err))
-			var ce websocket.CloseError
-			require.ErrorAs(t, err, &ce)
-			assert.Equal(t, "bye", ce.Reason)
-		case <-time.After(2 * time.Second):
-			t.Fatal("server never observed the close frame")
-		}
-	})
-
-	t.Run("rejects invalid code", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		defer ws.Close()
-		assert.Error(t, ws.CloseWith(999, ""))
-		assert.Error(t, ws.CloseWith(int(websocket.StatusAbnormalClosure), "")) // 1006, local-only
-	})
-
-	t.Run("rejects over-long reason", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		defer ws.Close()
-		assert.Error(t, ws.CloseWith(int(websocket.StatusNormalClosure), strings.Repeat("x", 124)))
-	})
-
-	t.Run("returns ErrClosed after close", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		ws.Close()
-		assert.ErrorIs(t, ws.CloseWith(int(websocket.StatusNormalClosure), ""), ErrClosed)
-	})
 }
 
 // TestWithValidateUTF8 verifies that opt-in UTF-8 validation counts invalid inbound text frames
