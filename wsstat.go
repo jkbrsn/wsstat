@@ -130,8 +130,12 @@ type WSStat struct {
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 	closed    atomic.Bool // set once Close begins; distinguishes closed from never-dialed
-	dialed    atomic.Bool // set once DialContext starts the pumps; the instance is single-use
-	wgPumps   sync.WaitGroup
+	// callerClosed is set only by the exported Close (and CloseWith), not by the pumps'
+	// self-teardown, so a subscription ended by the caller can report a nil Error while one
+	// ended by a connection failure keeps it.
+	callerClosed atomic.Bool
+	dialed       atomic.Bool // set once DialContext starts the pumps; the instance is single-use
+	wgPumps      sync.WaitGroup
 
 	// instance configuration
 	timeout        time.Duration
@@ -357,7 +361,7 @@ func span(start, end time.Time) time.Duration {
 func (ws *WSStat) readPump() {
 	defer func() {
 		ws.wgPumps.Done()
-		ws.Close()
+		ws.teardown()
 	}()
 
 	for {
@@ -517,7 +521,7 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 func (ws *WSStat) writePump() {
 	defer func() {
 		ws.wgPumps.Done()
-		ws.Close()
+		ws.teardown()
 	}()
 
 	for {
@@ -1004,9 +1008,17 @@ func (ws *WSStat) CloseWith(code int, reason string) error {
 	return nil
 }
 
-// Close closes the WebSocket connection and cleans up the WSStat instance.
+// Close closes the WebSocket connection and cleans up the WSStat instance. Subscriptions it
+// ends report a nil SubscriptionStats.Error.
 // Sets result times: CloseDone
 func (ws *WSStat) Close() {
+	ws.callerClosed.Store(true)
+	ws.teardown()
+}
+
+// teardown runs the shutdown sequence once. The pumps call it directly when the connection
+// fails, so their subscriptions keep the error that ended them.
+func (ws *WSStat) teardown() {
 	ws.closeOnce.Do(func() {
 		ws.closed.Store(true)
 		// Graceful close FIRST, while the read pump is still alive so the server's Close

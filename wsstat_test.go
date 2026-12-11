@@ -998,6 +998,64 @@ func TestSubscriptionEndsOnContextCancel(t *testing.T) {
 	assert.NoError(t, stats.Error)
 }
 
+// TestSubscriptionInternalTeardownReportsError verifies that only a caller's Close masks the
+// subscription Error: when the connection tears itself down (the dial context's deadline, or
+// a write that times out against a peer that never reads), the pumps close the WSStat, and
+// the error that ended the subscription must still be reported.
+func TestSubscriptionInternalTeardownReportsError(t *testing.T) {
+	t.Run("dial context deadline", func(t *testing.T) {
+		for i := range 20 {
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			ws := New()
+			require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+			sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+			require.NoError(t, err)
+			<-sub.Done()
+			ws.Close()
+			cancel()
+
+			assert.Error(t, ws.ExtractResult().Subscriptions[sub.ID].Error, "iteration %d", i)
+		}
+	})
+
+	t.Run("write failure", func(t *testing.T) {
+		block := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			<-block // never read, so the client's writes back up and time out
+		}))
+		defer srv.Close()
+		defer close(block)
+		target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+		require.NoError(t, err)
+
+		ws := New(WithTimeout(200 * time.Millisecond))
+		defer ws.Close()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		require.NoError(t, err)
+
+		big := make([]byte, 4<<20)
+		go func() {
+			for range 50 {
+				ws.WriteMessage(BinaryMessage, big)
+			}
+		}()
+		select {
+		case <-sub.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("subscription did not end after the write failure")
+		}
+		ws.Close()
+
+		assert.Error(t, ws.ExtractResult().Subscriptions[sub.ID].Error)
+	})
+}
+
 // TestSubscriptionCloseReportsNilError pins the meaning of a Close-initiated end: like Cancel,
 // it reports a nil Error. Close used to race three finalizers (the context watcher with nil,
 // Close's own loop with context.Canceled, and the read pump with the close-echo CloseError),
