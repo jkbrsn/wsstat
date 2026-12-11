@@ -589,3 +589,79 @@ func TestStreamSubscriptionErrorRecord(t *testing.T) {
 		assert.NotContains(t, output, "subscription error")
 	})
 }
+
+// TestStreamSubscriptionSummaryReportsDropped fills a one-slot buffer before the consumer loop
+// starts, so the core drops frames, and checks that the summary reports the loss in JSON and
+// text. A zero count stays out of both.
+func TestStreamSubscriptionSummaryReportsDropped(t *testing.T) {
+	frames := make([]string, 10)
+	for i := range frames {
+		frames[i] = fmt.Sprintf("frame-%d", i)
+	}
+
+	run := func(t *testing.T, output Output, buffer int) (string, uint64) {
+		t.Helper()
+		target := newBurstCloseServer(t, frames)
+		c := NewClient(WithMode(ModeStream), WithCount(0), WithTextMessages([]string{"start"}),
+			WithOutput(output), WithBuffer(buffer), WithColorMode("never"))
+		require.NoError(t, c.Validate())
+
+		wsClient, subscription, err := c.openSubscription(t.Context(), target)
+		require.NoError(t, err)
+		defer wsClient.Close()
+		select {
+		case <-subscription.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("subscription did not finalize before timeout")
+		}
+		out := captureStdoutFrom(t, func() error {
+			return c.runSubscriptionLoop(t.Context(), wsClient, subscription, target)
+		})
+		return out, subscription.Dropped()
+	}
+
+	lastLine := func(out string) map[string]any {
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		return decodeJSONLine(t, lines[len(lines)-1])
+	}
+
+	t.Run("json", func(t *testing.T) {
+		out, dropped := run(t, OutputJSON, 1)
+		require.NotZero(t, dropped)
+		summary := lastLine(out)
+		require.Equal(t, "subscription_summary", summary["type"])
+		entry := asMap(t, asSlice(t, summary["subscriptions"])[0])
+		assert.EqualValues(t, dropped, entry["dropped"])
+	})
+
+	t.Run("json without drops omits the field", func(t *testing.T) {
+		out, dropped := run(t, OutputJSON, 64)
+		require.Zero(t, dropped)
+		entry := asMap(t, asSlice(t, lastLine(out)["subscriptions"])[0])
+		assert.NotContains(t, entry, "dropped")
+	})
+
+	t.Run("text", func(t *testing.T) {
+		out, dropped := run(t, OutputText, 1)
+		require.NotZero(t, dropped)
+		assert.Contains(t, out, fmt.Sprintf("Dropped (buffer full): %d\n", dropped))
+	})
+
+	t.Run("text without drops omits the line", func(t *testing.T) {
+		out, _ := run(t, OutputText, 64)
+		assert.NotContains(t, out, "Dropped")
+	})
+}
+
+// TestPrintSubscriptionStatsDroppedRows checks the per-id rows used for multi-subscription
+// results: a row carries its drop count only when frames were dropped.
+func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
+	out := captureStdoutFrom(t, func() error {
+		printSubscriptionStats(map[string]wsstat.SubscriptionStats{
+			"a": {MessageCount: 2, ByteCount: 10, Dropped: 3},
+			"b": {MessageCount: 1, ByteCount: 5},
+		})
+		return nil
+	})
+	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out)
+}

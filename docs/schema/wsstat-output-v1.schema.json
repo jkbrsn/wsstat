@@ -84,6 +84,11 @@
         "id": { "type": "string" },
         "messages": { "type": "integer", "minimum": 0 },
         "bytes": { "type": "integer", "minimum": 0 },
+        "dropped": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Frames discarded because the delivery buffer (-b/--buffer) was full; excluded from messages and bytes. Absent when none were dropped."
+        },
         "first_event_ms": { "$ref": "#/$defs/ms" },
         "last_event_ms": { "$ref": "#/$defs/ms" },
         "mean_inter_arrival_ms": { "$ref": "#/$defs/ms" },

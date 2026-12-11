@@ -100,6 +100,7 @@ type subscriptionEntryJSON struct {
 	ID                 string   `json:"id"`
 	Messages           uint64   `json:"messages"`
 	Bytes              uint64   `json:"bytes"`
+	Dropped            uint64   `json:"dropped,omitempty"` // frames lost to a full buffer
 	FirstEventMs       *float64 `json:"first_event_ms,omitempty"`
 	LastEventMs        *float64 `json:"last_event_ms,omitempty"`
 	MeanInterArrivalMs *float64 `json:"mean_inter_arrival_ms,omitempty"`

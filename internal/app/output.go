@@ -340,6 +340,9 @@ func printSubscriptionStats(subs map[string]wsstat.SubscriptionStats) {
 			if stats.MeanInterArrival > 0 {
 				fmt.Printf("  Mean gap: %s\n", formatDuration(stats.MeanInterArrival))
 			}
+			if stats.Dropped > 0 {
+				fmt.Printf("  Dropped (buffer full): %d\n", stats.Dropped)
+			}
 			if stats.Error != nil {
 				fmt.Printf("  Error: %v\n", stats.Error)
 			}
@@ -356,6 +359,9 @@ func printSubscriptionStats(subs map[string]wsstat.SubscriptionStats) {
 		fmt.Printf("  %s: %d msgs, %d bytes", id, stats.MessageCount, stats.ByteCount)
 		if stats.MeanInterArrival > 0 {
 			fmt.Printf(", mean gap %s", formatDuration(stats.MeanInterArrival))
+		}
+		if stats.Dropped > 0 {
+			fmt.Printf(", %d dropped", stats.Dropped)
 		}
 		if stats.Error != nil {
 			fmt.Printf(" (error: %v)", stats.Error)

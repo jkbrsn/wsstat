@@ -357,6 +357,7 @@ func (*Client) subscriptionSummaryJSON(
 				ID:                 id,
 				Messages:           stats.MessageCount,
 				Bytes:              stats.ByteCount,
+				Dropped:            stats.Dropped,
 				FirstEventMs:       msPtr(stats.FirstEvent),
 				LastEventMs:        msPtr(stats.LastEvent),
 				MeanInterArrivalMs: msPtr(stats.MeanInterArrival),

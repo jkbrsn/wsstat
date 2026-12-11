@@ -40,6 +40,8 @@ Optional fields added within `1.0`:
 - `target.tls.curve`, `target.tls.hello_retry_request`: negotiated TLS key-exchange group and
   whether the server sent a HelloRetryRequest.
 - `subscription_error` record: per-frame stream errors, previously plain text on stderr.
+- `subscriptions[].dropped` on `subscription_summary`: frames discarded on a full delivery
+  buffer.
 
 ### Timing precision
 
