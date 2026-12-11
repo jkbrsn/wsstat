@@ -644,4 +644,17 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 		assert.Contains(t, output, "TLS key exchange: ")
 		assert.NotContains(t, output, "HelloRetryRequest")
 	})
+
+	t.Run("HelloRetryRequest wording matches between -v and -vv", func(t *testing.T) {
+		res := sampleResult(t)
+		res.TLSState.HelloRetryRequest = true
+		hrr := &MeasurementResult{Result: res}
+		for _, level := range []int{1, 2} {
+			c := &Client{verbosityLevel: level, colorMode: "never"}
+			output := captureStdoutFrom(t, func() error {
+				return c.PrintRequestDetails(hrr)
+			})
+			assert.Contains(t, output, "HelloRetryRequest: true", "verbosity %d", level)
+		}
+	})
 }

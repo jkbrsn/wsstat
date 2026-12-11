@@ -572,7 +572,7 @@ func (c *Client) printVerbose(result *wsstat.Result) {
 				c.colorizeOrange("TLS key exchange"), result.TLSState.CurveID)
 		}
 		if result.TLSState.HelloRetryRequest {
-			fmt.Printf(printValueTemp, c.colorizeOrange("TLS HelloRetryRequest"), "yes")
+			fmt.Printf("%s: %t\n", c.colorizeOrange("HelloRetryRequest"), true)
 		}
 	}
 }
