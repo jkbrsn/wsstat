@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text when non-zero, `dropped` per subscription in JSON).
-- `stream -o json` emits per-frame subscription errors as `subscription_error` records on stdout instead of plain text on stderr, so the NDJSON stream is a complete record of the run.
+- `stream -o json` emits per-frame subscription errors as `subscription_error` records on stdout instead of plain text on stderr, so the NDJSON stream is a complete record of the run. A normal or going-away close is no longer reported as a subscription error in any output mode; the summary still records it.
 - `-v`/`-vv` and JSON output (`target.tls.curve`, `target.tls.hello_retry_request`) report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest; `%+v` on a `Result` prints both.
 - (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
 

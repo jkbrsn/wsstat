@@ -165,7 +165,7 @@
     },
     "subscription_error": {
       "type": "object",
-      "description": "A per-frame subscription error in stream mode, such as a frame that failed to decode or the read error (including a server close) that ended the subscription. Emitted in stream order, between subscription_message records.",
+      "description": "A per-frame subscription error in stream mode, such as a frame that failed to decode or the read error that ended the subscription. A normal (1000) or going-away (1001) close is not reported here; subscription_summary's subscriptions[].error still records it. Emitted in stream order, between subscription_message records.",
       "required": ["schema_version", "type", "error"],
       "properties": {
         "schema_version": { "$ref": "#/$defs/schemaVersion" },

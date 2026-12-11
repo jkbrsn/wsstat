@@ -280,8 +280,12 @@ func (c *Client) deliverUpdate(index int, msg wsstat.SubscriptionMessage) (int, 
 
 // printSubscriptionError reports a per-frame subscription error: as a subscription_error record
 // under -o json, so the NDJSON stream is a complete record of the run, and as a stderr line
-// otherwise, keeping stdout payload-only in raw mode.
+// otherwise, keeping stdout payload-only in raw mode. A normal or going-away close is how a
+// stream is meant to end, not an error; the summary still records it.
 func (c *Client) printSubscriptionError(msg wsstat.SubscriptionMessage) error {
+	if isNormalClose(msg.Err) {
+		return nil
+	}
 	if c.output != OutputJSON {
 		fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
 		return nil

@@ -547,47 +547,110 @@ func TestStreamSubscriptionSummaryWriteError(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to write JSON output")
 }
 
-// TestStreamSubscriptionErrorRecord pins where per-frame subscription errors go: a
-// subscription_error record on stdout under -o json, so the NDJSON stream is complete, and
-// stderr (never stdout) in text mode. The server's close surfaces as the terminal read error.
-func TestStreamSubscriptionErrorRecord(t *testing.T) {
-	t.Run("json", func(t *testing.T) {
-		target := newBurstCloseServer(t, []string{"frame"})
-		c := NewClient(WithMode(ModeStream), WithCount(0),
-			WithTextMessages([]string{"start"}), WithOutput(OutputJSON))
-		require.NoError(t, c.Validate())
-
-		output := captureStdoutFrom(t, func() error {
-			return c.StreamSubscription(t.Context(), target)
-		})
-		var types []string
-		var errRec map[string]any
-		for line := range strings.Lines(output) {
-			rec := decodeJSONLine(t, line)
-			types = append(types, rec["type"].(string))
-			if rec["type"] == "subscription_error" {
-				errRec = rec
+// newAbruptCloseServer starts a WebSocket server that reads the client's subscribe frame,
+// writes frames, then drops the TCP connection without a close frame.
+func newAbruptCloseServer(t *testing.T, frames []string) *url.URL {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		for _, f := range frames {
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(f)); err != nil {
+				return
 			}
 		}
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse("ws" + strings.TrimPrefix(server.URL, "http"))
+	require.NoError(t, err)
+	return u
+}
+
+// streamRecordTypes runs a JSON stream against target and returns the record types in order,
+// plus the subscription_error record if one was emitted.
+func streamRecordTypes(t *testing.T, target *url.URL) ([]string, map[string]any) {
+	t.Helper()
+	c := NewClient(WithMode(ModeStream), WithCount(0),
+		WithTextMessages([]string{"start"}), WithOutput(OutputJSON))
+	require.NoError(t, c.Validate())
+
+	output := captureStdoutFrom(t, func() error {
+		_ = c.StreamSubscription(t.Context(), target) // exit contract is covered elsewhere
+		return nil
+	})
+	var types []string
+	var errRec map[string]any
+	for line := range strings.Lines(output) {
+		rec := decodeJSONLine(t, line)
+		typ, ok := rec["type"].(string)
+		require.True(t, ok, "record without a string type: %q", line)
+		types = append(types, typ)
+		if typ == "subscription_error" {
+			errRec = rec
+		}
+	}
+	return types, errRec
+}
+
+// TestStreamSubscriptionErrorRecord pins where per-frame subscription errors go: a
+// subscription_error record on stdout under -o json, so the NDJSON stream is complete, and
+// stderr (never stdout) in text mode. A normal close is not reported as an error record.
+func TestStreamSubscriptionErrorRecord(t *testing.T) {
+	t.Run("json abrupt close", func(t *testing.T) {
+		types, errRec := streamRecordTypes(t, newAbruptCloseServer(t, []string{"frame"}))
 		assert.Equal(t,
 			[]string{"subscription_message", "subscription_error", "subscription_summary"}, types)
 		require.NotNil(t, errRec)
 		assert.Equal(t, JSONSchemaVersion, errRec["schema_version"])
-		assert.Contains(t, errRec["error"], "StatusNormalClosure")
+		assert.Contains(t, errRec["error"], "EOF")
 		assert.NotEmpty(t, errRec["timestamp"])
 	})
 
+	t.Run("json normal close has no error record", func(t *testing.T) {
+		types, _ := streamRecordTypes(t, newBurstCloseServer(t, []string{"frame"}))
+		assert.Equal(t, []string{"subscription_message", "subscription_summary"}, types)
+	})
+
 	t.Run("text keeps errors off stdout", func(t *testing.T) {
-		target := newBurstCloseServer(t, []string{"frame"})
+		target := newAbruptCloseServer(t, []string{"frame"})
 		c := NewClient(WithMode(ModeStream), WithCount(0),
 			WithTextMessages([]string{"start"}), WithColorMode("never"))
 		require.NoError(t, c.Validate())
 
 		output := captureStdoutFrom(t, func() error {
-			return c.StreamSubscription(t.Context(), target)
+			_ = c.StreamSubscription(t.Context(), target) // abrupt close: exit contract error
+			return nil
 		})
 		assert.Contains(t, output, "frame")
 		assert.NotContains(t, output, "subscription error")
+	})
+
+	t.Run("text normal close prints no stderr error", func(t *testing.T) {
+		target := newBurstCloseServer(t, []string{"frame"})
+		c := NewClient(WithMode(ModeStream), WithCount(0),
+			WithTextMessages([]string{"start"}), WithColorMode("never"))
+		require.NoError(t, c.Validate())
+
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		original := os.Stderr
+		os.Stderr = w
+		defer func() { os.Stderr = original }()
+		captureStdoutFrom(t, func() error {
+			return c.StreamSubscription(t.Context(), target)
+		})
+		os.Stderr = original
+		require.NoError(t, w.Close())
+		stderr, err := io.ReadAll(r)
+		require.NoError(t, err)
+		_ = r.Close()
+		assert.NotContains(t, string(stderr), "subscription error")
 	})
 }
 
