@@ -17,6 +17,7 @@ discriminated by `type`.
 | `response`             | `measure` with a payload            | decoded response body |
 | `subscription_summary` | `stream` (periodic + final)         | per-subscription counts and timing |
 | `subscription_message` | `stream`, one per inbound frame     | streamed live |
+| `subscription_error`   | `stream`, one per per-frame error   | decode failure or the read error that ended the stream |
 | `check_report`         | `check`, one per run                | ordered check catalog + per-status counts |
 | `error`                | any mode, runtime failure           | written to stdout so the stream stays parseable |
 
@@ -38,6 +39,7 @@ Optional fields added within `1.0`:
 
 - `target.tls.curve`, `target.tls.hello_retry_request`: negotiated TLS key-exchange group and
   whether the server sent a HelloRetryRequest.
+- `subscription_error` record: per-frame stream errors, previously plain text on stderr.
 
 ### Timing precision
 

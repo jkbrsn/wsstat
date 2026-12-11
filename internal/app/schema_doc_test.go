@@ -40,7 +40,7 @@ func TestSchemaDocDrift(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"check_report", "error", "ping_reply", "ping_summary", "response",
-		"subscription_message", "subscription_summary", "timing",
+		"subscription_error", "subscription_message", "subscription_summary", "timing",
 	}
 	assert.Equal(t, want, got, "schema doc record types out of sync with emitted records")
 }

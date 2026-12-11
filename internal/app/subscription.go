@@ -138,12 +138,8 @@ func (c *Client) runSubscriptionLoop(
 				<-subscription.Done()
 				return finish()
 			}
-			if msg.Err != nil {
-				fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
-				continue
-			}
-			messageIndex++
-			if err := c.emitMessage(messageIndex, msg); err != nil {
+			var err error
+			if messageIndex, err = c.deliverUpdate(messageIndex, msg); err != nil {
 				return err
 			}
 			if limit > 0 && messageIndex >= limit {
@@ -194,7 +190,9 @@ func (c *Client) drainSubscription(
 	index := from
 	for msg := range subscription.Updates() {
 		if msg.Err != nil {
-			fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
+			if err := c.printSubscriptionError(msg); err != nil {
+				return index, err
+			}
 			continue
 		}
 		if limit > 0 && index >= limit {
@@ -264,6 +262,34 @@ func (c *Client) emitMessage(index int, msg wsstat.SubscriptionMessage) error {
 		return err
 	}
 	return c.printSubscriptionMessage(index, msg)
+}
+
+// deliverUpdate handles one update from the subscription: it reports a per-frame error, or
+// emits the frame under the next index. It returns the index of the last emitted frame.
+func (c *Client) deliverUpdate(index int, msg wsstat.SubscriptionMessage) (int, error) {
+	if msg.Err != nil {
+		return index, c.printSubscriptionError(msg)
+	}
+	return index + 1, c.emitMessage(index+1, msg)
+}
+
+// printSubscriptionError reports a per-frame subscription error: as a subscription_error record
+// under -o json, so the NDJSON stream is a complete record of the run, and as a stderr line
+// otherwise, keeping stdout payload-only in raw mode.
+func (c *Client) printSubscriptionError(msg wsstat.SubscriptionMessage) error {
+	if c.output != OutputJSON {
+		fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
+		return nil
+	}
+	rec := subscriptionErrorJSON{
+		Schema: JSONSchemaVersion,
+		Type:   "subscription_error",
+		Error:  msg.Err.Error(),
+	}
+	if !msg.Received.IsZero() {
+		rec.Timestamp = msg.Received.Format(time.RFC3339Nano)
+	}
+	return c.printJSONLine(rec)
 }
 
 // subscriptionPayload returns the initial payload to be sent to the server.

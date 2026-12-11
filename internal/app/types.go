@@ -203,6 +203,15 @@ type subscriptionMessageJSON struct {
 	Payload     any    `json:"payload,omitempty"`
 }
 
+// subscriptionErrorJSON is the NDJSON record for a per-frame subscription error in stream mode,
+// such as a frame that failed to decode or the read error that ended the subscription.
+type subscriptionErrorJSON struct {
+	Schema    string `json:"schema_version"`
+	Type      string `json:"type"` // "subscription_error"
+	Timestamp string `json:"timestamp,omitempty"`
+	Error     string `json:"error"`
+}
+
 func buildTimingTarget(result *wsstat.Result, fallback *url.URL) *timingTargetJSON {
 	if result == nil {
 		return nil

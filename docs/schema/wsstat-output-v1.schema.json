@@ -9,6 +9,7 @@
     { "$ref": "#/$defs/response" },
     { "$ref": "#/$defs/subscription_summary" },
     { "$ref": "#/$defs/subscription_message" },
+    { "$ref": "#/$defs/subscription_error" },
     { "$ref": "#/$defs/ping_reply" },
     { "$ref": "#/$defs/ping_summary" },
     { "$ref": "#/$defs/check_report" },
@@ -155,6 +156,17 @@
         "payload": {
           "description": "Decoded message payload; shape varies (JSON value or string)."
         }
+      }
+    },
+    "subscription_error": {
+      "type": "object",
+      "description": "A per-frame subscription error in stream mode, such as a frame that failed to decode or the read error (including a server close) that ended the subscription. Emitted in stream order, between subscription_message records.",
+      "required": ["schema_version", "type", "error"],
+      "properties": {
+        "schema_version": { "$ref": "#/$defs/schemaVersion" },
+        "type": { "const": "subscription_error" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "error": { "type": "string" }
       }
     },
     "ping_reply": {
