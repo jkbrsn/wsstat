@@ -667,8 +667,8 @@ func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
 	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out)
 }
 
-// TestStreamEndErr pins the stream end classification, including a context.Canceled final
-// error, which the core can report after the loop's own Cancel at the count limit.
+// TestStreamEndErr pins the stream end classification. Once the count is met the final error
+// is ignored: the loop's own Cancel races whatever the connection does next.
 func TestStreamEndErr(t *testing.T) {
 	normal := websocket.CloseError{Code: websocket.StatusNormalClosure}
 	goingAway := websocket.CloseError{Code: websocket.StatusGoingAway}

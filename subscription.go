@@ -393,8 +393,10 @@ func (ws *WSStat) dispatchIncoming(read *wsRead) bool {
 		if state == nil {
 			continue
 		}
-		if err := state.ctx.Err(); err != nil {
-			ws.finalizeSubscription(state, err)
+		if state.ctx.Err() != nil {
+			// Same meaning as the watcher's finalize: a frame racing a Cancel must not turn
+			// the cancel into an error.
+			ws.finalizeSubscription(state, ctxEndErr(state.ctx))
 			continue
 		}
 
@@ -469,11 +471,17 @@ func (ws *WSStat) watchSubscription(state *subscriptionState) {
 		return
 	}
 	<-state.ctx.Done()
-	err := state.ctx.Err()
+	ws.finalizeSubscription(state, ctxEndErr(state.ctx))
+}
+
+// ctxEndErr is the final error for a subscription whose context ended: nil for a cancel (the
+// caller's Cancel, Close or context), the context's error otherwise (a dial deadline).
+func ctxEndErr(ctx context.Context) error {
+	err := ctx.Err()
 	if errors.Is(err, context.Canceled) {
-		err = nil
+		return nil
 	}
-	ws.finalizeSubscription(state, err)
+	return err
 }
 
 // registerSubscription registers a subscription, or reports ErrSubscriptionConflict when the

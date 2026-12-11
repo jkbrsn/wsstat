@@ -40,14 +40,11 @@ func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error
 // limit's worth of frames. It returns nil for a clean end. Once the limit is met the final
 // error is irrelevant: the loop's own Cancel races whatever the connection does next, so a
 // server that drops right after the last frame can still finalize the subscription with EOF.
-// context.Canceled counts as clean: it only follows a cancel, here the loop's own at the count
-// limit, and the core can report it instead of nil when a frame arrives between the cancel and
-// the subscription's teardown.
 func streamEndErr(limit, got int, final error) error {
 	if limit > 0 && got >= limit {
 		return nil
 	}
-	abnormal := final != nil && !isNormalClose(final) && !errors.Is(final, context.Canceled)
+	abnormal := final != nil && !isNormalClose(final)
 	short := limit > 0 && got < limit
 	switch {
 	case abnormal && short:

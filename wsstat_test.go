@@ -2133,3 +2133,43 @@ func TestWithValidateUTF8(t *testing.T) {
 		assert.Equal(t, 0, ws.ExtractResult().InvalidUTF8Frames)
 	})
 }
+
+// TestSubscriptionCancelReportsNilError pins that Cancel reports a nil Error even while frames
+// keep arriving: the read pump can see the canceled context before the watcher does, and it
+// used to finalize with context.Canceled. The server pumps frames without pause so the race
+// gets room on every iteration.
+func TestSubscriptionCancelReportsNilError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		ctx := conn.CloseRead(r.Context())
+		for {
+			if err := conn.Write(ctx, websocket.MessageText, []byte("frame")); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	for i := range 200 {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		require.NoError(t, err)
+		select {
+		case <-sub.Updates():
+		case <-time.After(time.Second):
+			t.Fatal("no frame delivered")
+		}
+		sub.Cancel()
+		<-sub.Done()
+		stats := ws.ExtractResult().Subscriptions[sub.ID]
+		ws.Close()
+		assert.NoError(t, stats.Error, "iteration %d", i)
+	}
+}
