@@ -59,9 +59,10 @@ var version = "unknown"
 // Process exit codes. Usage covers both flag-parse failures and post-parse argument
 // validation; runtime is reserved for genuine connection/measurement/output failures.
 const (
-	exitRuntime     = 1 // runtime/network failure (dial, measure, stream, output write)
-	exitUsage       = 2 // bad invocation: flag parse error or argument validation
-	exitCheckFailed = 3 // check mode: one or more conformance checks failed
+	exitRuntime     = 1   // runtime/network failure (dial, measure, stream, output write)
+	exitUsage       = 2   // bad invocation: flag parse error or argument validation
+	exitCheckFailed = 3   // check mode: one or more conformance checks failed
+	exitInterrupted = 130 // second SIGINT/SIGTERM force-quit (128 + SIGINT)
 )
 
 // errUsageShown signals that a FlagSet already printed its own error and usage,
@@ -241,9 +242,6 @@ func removedFlagError(fs *flag.FlagSet) error {
 // graceful shutdown (which bounds the close handshake via close-grace). A second signal
 // hard-exits immediately, so a teardown stuck on a non-echoing peer can always be escaped.
 // Exit code 130 = 128 + SIGINT.
-// exitInterrupted is the conventional exit status for termination by SIGINT (128+2).
-const exitInterrupted = 130
-
 func interruptContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sigCh := make(chan os.Signal, 1)

@@ -17,6 +17,8 @@ const (
 	msRoundScale = 1000
 	// float64BitSize is the bit size passed to strconv float conversions.
 	float64BitSize = 64
+	// msUnit is the suffix appended to millisecond durations.
+	msUnit = "ms"
 )
 
 // msFloat converts a duration to milliseconds rounded to 3 decimals (microsecond resolution),
@@ -27,9 +29,6 @@ func msFloat(d time.Duration) float64 {
 }
 
 // msString renders a duration as milliseconds with up to 3 decimals, trailing zeros trimmed.
-// msUnit is the suffix appended to millisecond durations.
-const msUnit = "ms"
-
 func msString(d time.Duration) string {
 	return strconv.FormatFloat(msFloat(d), 'f', -1, float64BitSize)
 }
