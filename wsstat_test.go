@@ -250,6 +250,52 @@ func TestSubscribePayloadDoesNotSkewMessageRTT(t *testing.T) {
 		"subscription payload write must not unbalance the RTT ledger")
 }
 
+// TestMessageCountWithUnpairedRead covers a server that sends an unsolicited banner before
+// echoing: the read ledger then holds one entry more than the write ledger. MessageRTT stays
+// 0 because write/read pairing is ambiguous, but MessageCount still reports the completed
+// round trip instead of collapsing to 0.
+func TestMessageCountWithUnpairedRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		ctx := r.Context()
+		if err := conn.Write(ctx, websocket.MessageText, []byte("banner")); err != nil {
+			return
+		}
+		for {
+			mt, p, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			if err := conn.Write(ctx, mt, p); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+	_, banner, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "banner", string(banner))
+	ws.WriteMessage(TextMessage, []byte("ping"))
+	_, echo, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(echo))
+
+	result := ws.ExtractResult()
+	assert.Equal(t, 1, result.MessageCount)
+	assert.Zero(t, result.MessageRTT)
+}
+
 func TestDialContextSingleUse(t *testing.T) {
 	t.Run("dial after close is rejected", func(t *testing.T) {
 		ws := New()

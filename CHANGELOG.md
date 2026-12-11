@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
+- (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
 
 ### Fixed
 

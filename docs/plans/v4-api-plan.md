@@ -175,6 +175,7 @@ func (r *Result) MessageRTTs() []time.Duration
 - Populate from the ledgers in `ExtractResult`, alongside the existing mean.
 - FIFO pairing is the transport-level contract (same as today's mean); semantic matching (e.g. JSON-RPC id pairing) stays in consumers — the library is protocol-agnostic.
 - Do this after component 1's pump stamping so the pairs reflect wire time, not enqueue time.
+- Caveat: FIFO pairing breaks when the read ledger holds an unsolicited entry (a server banner shifts every pair). v3 reports `MessageRTT` 0 and `MessageCount` = min(writes, reads) for unequal ledgers; decide whether `MessageRTTs` pairs only equal-length ledgers.
 - Primary consumer: the planned `connect` subcommand (docs/plans/connect-mode-plan.md) ships on v3 with app-layer timing; on v4 its unmatched-traffic heuristic path can drop to this ledger instead.
 
 ## Affected Files

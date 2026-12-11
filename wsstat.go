@@ -253,6 +253,7 @@ type wsTimings struct {
 // calculateResultLocked calculates the durations of each phase of the WebSocket connection
 // based on the current state of the WSStat timings. The caller must hold ws.resultMu.
 // Note: if there haven't been as many message reads as writes, MessageRTT will be 0.
+// MessageCount then still reports min(writes, reads) completed round trips.
 func (ws *WSStat) calculateResultLocked() {
 	// Calculate durations per phase
 	ws.result.DNSLookup = ws.timings.dnsLookupDone.Sub(ws.timings.dialStart)
@@ -273,7 +274,13 @@ func (ws *WSStat) calculateResultLocked() {
 	ws.timings.mu.Lock()
 	numReads := len(ws.timings.messageReads)
 	numWrites := len(ws.timings.messageWrites)
-	if numReads < 1 && numWrites < 1 || numReads != numWrites {
+	if numReads != numWrites {
+		// Unequal ledgers (an unsolicited read, an unanswered write, or writes still in
+		// flight) leave no safe way to pair them, so report no RTT but keep the count of
+		// round trips that did complete.
+		ws.result.MessageRTT = 0
+		ws.result.MessageCount = min(numReads, numWrites)
+	} else if numReads == 0 {
 		ws.result.MessageRTT = 0
 		ws.result.MessageCount = 0
 	} else {

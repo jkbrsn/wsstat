@@ -49,7 +49,11 @@ type Result struct {
 	RequestHeaders  http.Header          // Headers of the initial request
 	ResponseHeaders http.Header          // Headers of the response
 	TLSState        *tls.ConnectionState // State of the TLS connection
-	MessageCount    int                  // Number of messages sent and received
+
+	// MessageCount is the number of completed round trips: min(timed writes, timed reads),
+	// where WriteMessage, ReadMessage and PingPong record the timings, plus the data frames
+	// delivered to subscriptions.
+	MessageCount int
 
 	// InvalidUTF8Frames counts inbound text frames that failed UTF-8 validation. Always 0
 	// unless WithValidateUTF8 is set (coder/websocket does not validate text frames itself).
@@ -65,7 +69,10 @@ type Result struct {
 	TCPConnection time.Duration // TCP connection establishment time
 	TLSHandshake  time.Duration // Time to perform TLS handshake
 	WSHandshake   time.Duration // Time to perform WebSocket handshake
-	MessageRTT    time.Duration // Time to send message and receive response
+
+	// MessageRTT is the mean time from a timed write to its read. It is 0 when the counts
+	// of timed writes and reads differ, since the pairing is then ambiguous.
+	MessageRTT time.Duration
 
 	// Cumulative durations over the connection timeline
 	DNSLookupDone        time.Duration // Time to resolve DNS; always equals DNSLookup
