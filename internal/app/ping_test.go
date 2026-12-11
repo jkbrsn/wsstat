@@ -144,7 +144,7 @@ func TestPingStats(t *testing.T) {
 }
 
 func TestRunPingCountReached(t *testing.T) {
-	// No t.Parallel: captureStdoutFrom swaps the global os.Stdout.
+	t.Parallel()
 	u := newPingServer(t, pingServerOpts{mode: pingServerAnswer})
 	c := &Client{count: 3, mode: ModePing, interval: 10 * time.Millisecond}
 	require.NoError(t, c.Validate())
@@ -153,7 +153,7 @@ func TestRunPingCountReached(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -180,7 +180,7 @@ func TestRunPingContextCancelPrintsSummary(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err // nil: ctx cancellation is swallowed
@@ -207,7 +207,7 @@ func TestRunPingSurvivesChattyPeer(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -239,7 +239,7 @@ func TestRunPingCancelInterruptsBlockedPing(t *testing.T) {
 
 	start := time.Now()
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -263,7 +263,7 @@ func TestRunPingConnectionDeath(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err // nil: connection death is reported via the summary, not the error
@@ -294,7 +294,7 @@ func TestRunPingZeroPongs(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -331,7 +331,7 @@ func TestRunPingTimeoutIsSurvivable(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -355,7 +355,7 @@ func TestRunPingTinyIntervalStaysSequential(t *testing.T) {
 	defer cancel()
 
 	var report *PingReport
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, c, func() error {
 		var err error
 		report, err = c.RunPing(ctx, u)
 		return err
@@ -373,7 +373,7 @@ func TestPingHeaderOutput(t *testing.T) {
 
 	t.Run("text includes dial phases", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error { return c.printPingHeader(u, res) })
+		out := captureOutput(t, c, func() error { return c.printPingHeader(u, res) })
 		assert.Contains(t, out, "PING "+u.String())
 		assert.Contains(t, out, "dns 10ms")
 		assert.Contains(t, out, "tcp 20ms")
@@ -388,20 +388,20 @@ func TestPingHeaderOutput(t *testing.T) {
 		wsRes.URL = wsURL
 		wsRes.TLSHandshake = 0
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error { return c.printPingHeader(wsURL, wsRes) })
+		out := captureOutput(t, c, func() error { return c.printPingHeader(wsURL, wsRes) })
 		assert.NotContains(t, out, "tls ")
 		assert.Contains(t, out, "ws 40ms")
 	})
 
 	t.Run("quiet suppresses header", func(t *testing.T) {
 		c := &Client{output: OutputText, quiet: true}
-		out := captureStdoutFrom(t, func() error { return c.printPingHeader(u, res) })
+		out := captureOutput(t, c, func() error { return c.printPingHeader(u, res) })
 		assert.Empty(t, out)
 	})
 
 	t.Run("json suppresses header", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error { return c.printPingHeader(u, res) })
+		out := captureOutput(t, c, func() error { return c.printPingHeader(u, res) })
 		assert.Empty(t, out)
 	})
 }
@@ -409,7 +409,7 @@ func TestPingHeaderOutput(t *testing.T) {
 func TestPingReplyOutput(t *testing.T) {
 	t.Run("text pong", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(2, 12300*time.Microsecond, pingPong, "")
 		})
 		assert.Equal(t, "pong: seq=2 rtt=12.3ms\n", out)
@@ -417,7 +417,7 @@ func TestPingReplyOutput(t *testing.T) {
 
 	t.Run("text timeout", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(3, 0, pingTimeout, "no response within 5s")
 		})
 		assert.Equal(t, "timeout: seq=3 (5s)\n", out)
@@ -425,7 +425,7 @@ func TestPingReplyOutput(t *testing.T) {
 
 	t.Run("text connection loss", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(4, 0, pingDead, "connection closed")
 		})
 		assert.Equal(t, "lost: seq=4 connection closed\n", out)
@@ -433,7 +433,7 @@ func TestPingReplyOutput(t *testing.T) {
 
 	t.Run("quiet suppresses text reply", func(t *testing.T) {
 		c := &Client{output: OutputText, quiet: true}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(1, time.Millisecond, pingPong, "")
 		})
 		assert.Empty(t, out)
@@ -441,7 +441,7 @@ func TestPingReplyOutput(t *testing.T) {
 
 	t.Run("json pong record", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(4, 12300*time.Microsecond, pingPong, "")
 		})
 		p := decodeJSONLine(t, out)
@@ -454,7 +454,7 @@ func TestPingReplyOutput(t *testing.T) {
 
 	t.Run("json lost record", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingReply(5, 0, pingTimeout, "no response within 5s")
 		})
 		p := decodeJSONLine(t, out)
@@ -483,14 +483,14 @@ func TestPingSummaryOutput(t *testing.T) {
 
 	t.Run("text with rtt line", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error { return c.printPingSummary(full()) })
+		out := captureOutput(t, c, func() error { return c.printPingSummary(full()) })
 		assert.Contains(t, out, "STATS "+u.String()+" (4 sent, 3 received, 25.0% loss)")
 		assert.Contains(t, out, "rtt: min=11.8ms avg=12.1ms max=12.3ms stddev=0.2ms")
 	})
 
 	t.Run("text omits rtt when zero received", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingSummary(&PingReport{Target: u, Sent: 2, Received: 0})
 		})
 		assert.Contains(t, out, "2 sent, 0 received, 100.0% loss")
@@ -499,7 +499,7 @@ func TestPingSummaryOutput(t *testing.T) {
 
 	t.Run("json record", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error { return c.printPingSummary(full()) })
+		out := captureOutput(t, c, func() error { return c.printPingSummary(full()) })
 		p := decodeJSONLine(t, out)
 		assert.Equal(t, "ping_summary", p["type"])
 		assert.Equal(t, u.String(), p["url"])
@@ -512,7 +512,7 @@ func TestPingSummaryOutput(t *testing.T) {
 
 	t.Run("json omits rtt when zero received", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.printPingSummary(&PingReport{Target: u, Sent: 3, Received: 0})
 		})
 		p := decodeJSONLine(t, out)
@@ -531,7 +531,7 @@ func TestPingSummaryOutput(t *testing.T) {
 			Max: 5 * time.Millisecond, Stddev: 0,
 		}
 		c := &Client{output: OutputJSON}
-		out := captureStdoutFrom(t, func() error { return c.printPingSummary(report) })
+		out := captureOutput(t, c, func() error { return c.printPingSummary(report) })
 		p := decodeJSONLine(t, out)
 		v, ok := p["stddev_ms"]
 		require.True(t, ok, "stddev_ms present for a received>0 summary even when zero")

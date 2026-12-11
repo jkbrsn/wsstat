@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func TestSubscriptionJSONOutput(t *testing.T) {
 			Received:    time.Unix(0, 0).UTC(),
 			Size:        len(`{"foo":"bar"}`),
 		}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionMessage(5, msg)
 		})
 		payload := decodeJSONLine(t, output)
@@ -52,7 +51,7 @@ func TestSubscriptionJSONOutput(t *testing.T) {
 			Received:    time.Unix(0, 0).UTC(),
 			Size:        len("plain"),
 		}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionMessage(1, msg)
 		})
 		payload := decodeJSONLine(t, output)
@@ -79,7 +78,7 @@ func TestSubscriptionJSONOutput(t *testing.T) {
 			},
 		}
 		client := &Client{output: OutputJSON}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionSummary(res.URL, res)
 		})
 		payload := decodeJSONLine(t, output)
@@ -214,7 +213,7 @@ func TestPrintSubscriptionMessageLevels(t *testing.T) {
 
 	t.Run("default level", func(t *testing.T) {
 		c := &Client{}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.printSubscriptionMessage(3, msg)
 		})
 		assert.Contains(t, output, "[0003 @ 2024-01-02T03:04:05.000000006Z]")
@@ -224,7 +223,7 @@ func TestPrintSubscriptionMessageLevels(t *testing.T) {
 
 	t.Run("verbose level", func(t *testing.T) {
 		c := &Client{verbosityLevel: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.printSubscriptionMessage(3, msg)
 		})
 		assert.Contains(t, output, "[0003 @ 2024-01-02T03:04:05.000000006Z]")
@@ -238,7 +237,7 @@ func TestPrintSubscriptionMessageRaw(t *testing.T) {
 	msg := wsstat.SubscriptionMessage{Data: []byte("raw"), Received: time.Now()}
 	c := &Client{output: OutputRaw}
 
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, c, func() error {
 		return c.printSubscriptionMessage(1, msg)
 	})
 	assert.Equal(t, "raw", output)
@@ -254,7 +253,7 @@ func TestPrintSubscriptionMessageRawBinary(t *testing.T) {
 	}
 	c := &Client{output: OutputRaw}
 
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, c, func() error {
 		return c.printSubscriptionMessage(1, msg)
 	})
 	assert.Equal(t, string(data), output)
@@ -278,7 +277,7 @@ func TestStreamSubscriptionRawIsByteClean(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, c, func() error {
 		errCh := make(chan error, 1)
 		go func() { errCh <- c.StreamSubscription(ctx, server.wsURL) }()
 		<-server.ready
@@ -329,9 +328,7 @@ func newBurstCloseServer(t *testing.T, frames []string) *url.URL {
 // scheduler: it waits for Done and confirms every frame is already buffered before starting the
 // consumer loop, so a "return on Done" loop fails with ~1-in-2^frameCount odds of a false pass.
 func TestStreamSubscriptionDrainsBufferOnServerClose(t *testing.T) {
-	// Not t.Parallel(): captureStdoutFrom swaps the package-level os.Stdout, which races
-	// against any other parallel test that also captures stdout (see the sibling
-	// non-parallel stdout-capturing tests in this file for the same convention).
+	t.Parallel()
 	const frameCount = 20
 	frames := make([]string, frameCount)
 	for i := range frames {
@@ -361,7 +358,7 @@ func TestStreamSubscriptionDrainsBufferOnServerClose(t *testing.T) {
 	require.EqualValues(t, frameCount, subscription.MessageCount(),
 		"every frame must have been delivered into the buffer before the consumer loop starts")
 
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, c, func() error {
 		return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
 	})
 
@@ -380,7 +377,7 @@ func TestPrintSubscriptionMessageCompact(t *testing.T) {
 
 	t.Run("default level is one line", func(t *testing.T) {
 		c := &Client{body: BodyCompact}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.printSubscriptionMessage(3, msg)
 		})
 		assert.Equal(t,
@@ -391,7 +388,7 @@ func TestPrintSubscriptionMessageCompact(t *testing.T) {
 
 	t.Run("verbose level collapses to one line with byte count", func(t *testing.T) {
 		c := &Client{body: BodyCompact, verbosityLevel: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.printSubscriptionMessage(3, msg)
 		})
 		assert.Equal(t,
@@ -403,7 +400,7 @@ func TestPrintSubscriptionMessageCompact(t *testing.T) {
 	t.Run("non-JSON payload falls back to raw bytes", func(t *testing.T) {
 		c := &Client{body: BodyCompact}
 		plain := wsstat.SubscriptionMessage{Data: []byte("hello"), Received: msg.Received}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.printSubscriptionMessage(1, plain)
 		})
 		assert.Equal(t, "[0001 @ 2024-01-02T03:04:05.000000006Z] hello\n", output)
@@ -516,7 +513,7 @@ func TestStreamSubscriptionInterruptIsNotFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	captureStdoutFrom(t, func() error {
+	captureOutput(t, c, func() error {
 		errCh := make(chan error, 1)
 		go func() { errCh <- c.StreamSubscription(ctx, server.wsURL) }()
 		<-server.ready
@@ -532,19 +529,11 @@ func TestStreamSubscriptionSummaryWriteError(t *testing.T) {
 	target := newBurstCloseServer(t, nil)
 	c := NewClient(
 		WithMode(ModeStream), WithCount(0), WithTextMessages([]string{"start"}),
-		WithOutput(OutputJSON))
+		WithOutput(OutputJSON), WithStdout(failWriter{}))
 	require.NoError(t, c.Validate())
 
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	require.NoError(t, r.Close())
-	require.NoError(t, w.Close())
-	original := os.Stdout
-	os.Stdout = w // every write fails: the file is closed
-	defer func() { os.Stdout = original }()
-
-	err = c.StreamSubscription(t.Context(), target)
-	require.Error(t, err)
+	err := c.StreamSubscription(t.Context(), target)
+	require.ErrorIs(t, err, errWriteFailed)
 	assert.Contains(t, err.Error(), "failed to write JSON output")
 }
 
@@ -581,7 +570,7 @@ func streamRecordTypes(t *testing.T, target *url.URL) ([]string, map[string]any)
 		WithTextMessages([]string{"start"}), WithOutput(OutputJSON))
 	require.NoError(t, c.Validate())
 
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, c, func() error {
 		_ = c.StreamSubscription(t.Context(), target) // exit contract is covered elsewhere
 		return nil
 	})
@@ -624,7 +613,7 @@ func TestStreamSubscriptionErrorRecord(t *testing.T) {
 			WithTextMessages([]string{"start"}), WithColorMode("never"))
 		require.NoError(t, c.Validate())
 
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			_ = c.StreamSubscription(t.Context(), target) // abrupt close: exit contract error
 			return nil
 		})
@@ -634,24 +623,15 @@ func TestStreamSubscriptionErrorRecord(t *testing.T) {
 
 	t.Run("text normal close prints no stderr error", func(t *testing.T) {
 		target := newBurstCloseServer(t, []string{"frame"})
+		var stderr bytes.Buffer
 		c := NewClient(WithMode(ModeStream), WithCount(0),
-			WithTextMessages([]string{"start"}), WithColorMode("never"))
+			WithTextMessages([]string{"start"}), WithColorMode("never"), WithStderr(&stderr))
 		require.NoError(t, c.Validate())
 
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		original := os.Stderr
-		os.Stderr = w
-		defer func() { os.Stderr = original }()
-		captureStdoutFrom(t, func() error {
+		captureOutput(t, c, func() error {
 			return c.StreamSubscription(t.Context(), target)
 		})
-		os.Stderr = original
-		require.NoError(t, w.Close())
-		stderr, err := io.ReadAll(r)
-		require.NoError(t, err)
-		_ = r.Close()
-		assert.NotContains(t, string(stderr), "subscription error")
+		assert.NotContains(t, stderr.String(), "subscription error")
 	})
 }
 
@@ -679,7 +659,7 @@ func TestStreamSubscriptionSummaryReportsDropped(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("subscription did not finalize before timeout")
 		}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, c, func() error {
 			return c.runSubscriptionLoop(t.Context(), wsClient, subscription, target)
 		})
 		return out, subscription.Dropped()

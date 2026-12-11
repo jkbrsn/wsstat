@@ -30,7 +30,7 @@ func TestColorModeControlsOutput(t *testing.T) {
 
 	t.Run("never removes ANSI", func(t *testing.T) {
 		client := &Client{colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.NotContains(t, output, "\u001b[")
@@ -38,7 +38,7 @@ func TestColorModeControlsOutput(t *testing.T) {
 
 	t.Run("always forces ANSI", func(t *testing.T) {
 		client := &Client{colorMode: "always"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "\u001b[38;2;")
@@ -48,7 +48,7 @@ func TestColorModeControlsOutput(t *testing.T) {
 		client := &Client{colorMode: "auto"}
 		t.Setenv("NO_COLOR", "1")
 
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.NotContains(t, output, "\u001b[")
@@ -101,8 +101,8 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 	result := &MeasurementResult{Result: res}
 
 	t.Run("level0", func(t *testing.T) {
-		output := captureStdoutFrom(t, func() error {
-			client := &Client{}
+		client := &Client{}
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "URL")
@@ -111,8 +111,8 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 	})
 
 	t.Run("level1", func(t *testing.T) {
-		output := captureStdoutFrom(t, func() error {
-			client := &Client{verbosityLevel: 1}
+		client := &Client{verbosityLevel: 1}
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "Target")
@@ -121,8 +121,8 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 	})
 
 	t.Run("level2", func(t *testing.T) {
-		output := captureStdoutFrom(t, func() error {
-			client := &Client{verbosityLevel: 2}
+		client := &Client{verbosityLevel: 2}
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "Request headers")
@@ -148,8 +148,8 @@ func TestPrintRequestDetailsMasksSecrets(t *testing.T) {
 	result := &MeasurementResult{Result: res}
 
 	t.Run("masked by default", func(t *testing.T) {
-		output := captureStdoutFrom(t, func() error {
-			client := &Client{verbosityLevel: 2}
+		client := &Client{verbosityLevel: 2}
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "[redacted]")
@@ -166,8 +166,8 @@ func TestPrintRequestDetailsMasksSecrets(t *testing.T) {
 	})
 
 	t.Run("shown with show-secrets", func(t *testing.T) {
-		output := captureStdoutFrom(t, func() error {
-			client := &Client{verbosityLevel: 2, showSecrets: true}
+		client := &Client{verbosityLevel: 2, showSecrets: true}
+		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
 		assert.NotContains(t, output, "[redacted]")
@@ -186,7 +186,7 @@ func TestPrintTimingResultsVerbosityLevels(t *testing.T) {
 
 	t.Run("level0", func(t *testing.T) {
 		client := &Client{count: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(ctxURL, result)
 		})
 		assert.Contains(t, output, "Round-trip time")
@@ -195,7 +195,7 @@ func TestPrintTimingResultsVerbosityLevels(t *testing.T) {
 
 	t.Run("level1", func(t *testing.T) {
 		client := &Client{count: 1, verbosityLevel: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(ctxURL, result)
 		})
 		assert.Contains(t, output, "DNS Lookup    TCP Connection")
@@ -203,7 +203,7 @@ func TestPrintTimingResultsVerbosityLevels(t *testing.T) {
 
 	t.Run("level2", func(t *testing.T) {
 		client := &Client{count: 1, verbosityLevel: 2}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(ctxURL, result)
 		})
 		assert.Contains(t, output, "DNS Lookup    TCP Connection")
@@ -218,7 +218,7 @@ func TestPrintTimingResultsJSON(t *testing.T) {
 	}
 	result := &MeasurementResult{Result: base}
 	ctxURL := base.URL
-	output := captureStdoutFrom(t, func() error {
+	output := captureOutput(t, client, func() error {
 		return client.PrintTimingResults(ctxURL, result)
 	})
 	payload := decodeJSONLine(t, output)
@@ -239,7 +239,7 @@ func TestPrintTimingResultsUTF8Warning(t *testing.T) {
 		base := sampleTimingResult(t)
 		base.InvalidUTF8Frames = 2
 		client := &Client{output: OutputJSON, count: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(base.URL, &MeasurementResult{Result: base})
 		})
 		payload := decodeJSONLine(t, output)
@@ -253,7 +253,7 @@ func TestPrintTimingResultsUTF8Warning(t *testing.T) {
 		base := sampleTimingResult(t)
 		base.InvalidUTF8Frames = 1
 		client := &Client{output: OutputText, count: 1, colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(base.URL, &MeasurementResult{Result: base})
 		})
 		assert.Contains(t, output, "warning:")
@@ -263,7 +263,7 @@ func TestPrintTimingResultsUTF8Warning(t *testing.T) {
 	t.Run("absent when zero", func(t *testing.T) {
 		base := sampleTimingResult(t)
 		client := &Client{output: OutputJSON, count: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintTimingResults(base.URL, &MeasurementResult{Result: base})
 		})
 		payload := decodeJSONLine(t, output)
@@ -281,7 +281,7 @@ func TestPrintResponseJSON(t *testing.T) {
 		result := &MeasurementResult{
 			Response: map[string]any{"jsonrpc": "2.0", "result": "0x1"},
 		}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		payload := decodeJSONLine(t, output)
@@ -298,7 +298,7 @@ func TestPrintResponseJSON(t *testing.T) {
 		result := &MeasurementResult{
 			Response: "hello world",
 		}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		payload := decodeJSONLine(t, output)
@@ -311,7 +311,7 @@ func TestPrintResponseRaw(t *testing.T) {
 	t.Run("string verbatim, no label or newline", func(t *testing.T) {
 		client := &Client{output: OutputRaw}
 		result := &MeasurementResult{Response: "hello world"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Equal(t, "hello world", output)
@@ -322,7 +322,7 @@ func TestPrintResponseRaw(t *testing.T) {
 		result := &MeasurementResult{
 			Response: map[string]any{"jsonrpc": "2.0", "result": "0x1"},
 		}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.NotContains(t, output, "Response:")
@@ -339,7 +339,7 @@ func TestPrintResponseBodyRendering(t *testing.T) {
 	t.Run("auto pretty-prints the measured response", func(t *testing.T) {
 		client := &Client{output: OutputText, body: BodyAuto, colorMode: "never"}
 		result := &MeasurementResult{Response: response}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Contains(t, output, "Response: ")
@@ -350,7 +350,7 @@ func TestPrintResponseBodyRendering(t *testing.T) {
 	t.Run("compact one-lines the measured response", func(t *testing.T) {
 		client := &Client{output: OutputText, body: BodyCompact, colorMode: "never"}
 		result := &MeasurementResult{Response: response}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Contains(t, output, "\"result\":\"0x1\"", "compact has no spaces")
@@ -362,7 +362,7 @@ func TestPrintResponseBodyRendering(t *testing.T) {
 	t.Run("auto pretty-prints a plain-JSON text response", func(t *testing.T) {
 		client := &Client{output: OutputText, body: BodyAuto, colorMode: "never"}
 		result := &MeasurementResult{Response: `{"foo":"bar"}`}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Contains(t, output, "\"foo\": \"bar\"", "auto indents the body")
@@ -372,7 +372,7 @@ func TestPrintResponseBodyRendering(t *testing.T) {
 	t.Run("compact one-lines a multi-line-JSON text response", func(t *testing.T) {
 		client := &Client{output: OutputText, body: BodyCompact, colorMode: "never"}
 		result := &MeasurementResult{Response: "{\n  \"foo\": \"bar\"\n}"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Contains(t, output, "\"foo\":\"bar\"", "compact has no spaces")
@@ -382,7 +382,7 @@ func TestPrintResponseBodyRendering(t *testing.T) {
 	t.Run("non-JSON text response printed as-is", func(t *testing.T) {
 		client := &Client{output: OutputText, body: BodyAuto, colorMode: "never"}
 		result := &MeasurementResult{Response: "pong"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.PrintResponse(result)
 		})
 		assert.Contains(t, output, "Response: pong")
@@ -457,7 +457,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 
 	t.Run("text summary warns at default verbosity", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionSummary(target, result)
 		})
 		assert.Contains(t, output, "warning:")
@@ -467,7 +467,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 
 	t.Run("text summary does not repeat the warning under -v", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never", verbosityLevel: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionSummary(target, result)
 		})
 		assert.Equal(t, 1, strings.Count(output, "warning:"),
@@ -476,7 +476,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 
 	t.Run("direct run is unannotated", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printSubscriptionSummary(target, &wsstat.Result{URL: target})
 		})
 		assert.NotContains(t, output, "warning:")
@@ -507,7 +507,7 @@ func TestProxyAnnotationInPingOutput(t *testing.T) {
 	t.Run("header warns about the proxy", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
 		result := &wsstat.Result{URL: target, Proxy: "http://proxy:8080"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printPingHeader(target, result)
 		})
 		assert.Contains(t, output, "PING")
@@ -517,7 +517,7 @@ func TestProxyAnnotationInPingOutput(t *testing.T) {
 
 	t.Run("direct run is unannotated", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			return client.printPingHeader(target, &wsstat.Result{URL: target})
 		})
 		assert.NotContains(t, output, "warning:")
@@ -570,7 +570,7 @@ func TestProxyAnnotationInCheckReport(t *testing.T) {
 		assert.Contains(t, warnings[0], checkProxyCaveat)
 
 		client := &Client{output: OutputText, colorMode: "never"}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			client.printCheckText(report)
 			return nil
 		})
@@ -587,7 +587,7 @@ func TestProxyAnnotationInCheckReport(t *testing.T) {
 	t.Run("quiet suppresses the caveat with the rest of the chrome", func(t *testing.T) {
 		report := &CheckReport{Target: target, Proxy: "http://proxy:8080", Entries: entries}
 		client := &Client{output: OutputText, colorMode: "never", quiet: true}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, client, func() error {
 			client.printCheckText(report)
 			return nil
 		})
@@ -618,7 +618,7 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 
 	t.Run("json", func(t *testing.T) {
 		c := &Client{output: OutputJSON}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.PrintTimingResults(target, result)
 		})
 		tlsInfo := asMap(t, asMap(t, decodeJSONLine(t, output)["target"])["tls"])
@@ -628,7 +628,7 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 
 	t.Run("text -vv", func(t *testing.T) {
 		c := &Client{verbosityLevel: 2}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.PrintRequestDetails(result)
 		})
 		curve := result.Result.TLSState.CurveID.String()
@@ -638,7 +638,7 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 
 	t.Run("text -v", func(t *testing.T) {
 		c := &Client{verbosityLevel: 1}
-		output := captureStdoutFrom(t, func() error {
+		output := captureOutput(t, c, func() error {
 			return c.PrintRequestDetails(result)
 		})
 		assert.Contains(t, output, "TLS key exchange: ")
@@ -651,7 +651,7 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 		hrr := &MeasurementResult{Result: res}
 		for _, level := range []int{1, 2} {
 			c := &Client{verbosityLevel: level, colorMode: "never"}
-			output := captureStdoutFrom(t, func() error {
+			output := captureOutput(t, c, func() error {
 				return c.PrintRequestDetails(hrr)
 			})
 			assert.Contains(t, output, "HelloRetryRequest: true", "verbosity %d", level)
