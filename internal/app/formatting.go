@@ -27,6 +27,9 @@ func msFloat(d time.Duration) float64 {
 }
 
 // msString renders a duration as milliseconds with up to 3 decimals, trailing zeros trimmed.
+// msUnit is the suffix appended to millisecond durations.
+const msUnit = "ms"
+
 func msString(d time.Duration) string {
 	return strconv.FormatFloat(msFloat(d), 'f', -1, float64BitSize)
 }
@@ -36,14 +39,14 @@ func formatPadLeft(d time.Duration) string {
 }
 
 func formatPadRight(d time.Duration) string {
-	return fmt.Sprintf("%-8s", msString(d)+"ms")
+	return fmt.Sprintf("%-8s", msString(d)+msUnit)
 }
 
 func formatDuration(d time.Duration) string {
 	if d <= 0 {
 		return "-"
 	}
-	return msString(d) + "ms"
+	return msString(d) + msUnit
 }
 
 // formatElapsed renders a wall-clock span in the largest fitting unit (ms, s, m, h). Used for
@@ -53,7 +56,7 @@ func formatElapsed(d time.Duration) string {
 	case d <= 0:
 		return "-"
 	case d < time.Second:
-		return msString(d) + "ms"
+		return msString(d) + msUnit
 	case d < time.Minute:
 		return fmt.Sprintf("%.2fs", d.Seconds())
 	case d < time.Hour:

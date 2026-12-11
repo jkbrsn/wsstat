@@ -448,10 +448,10 @@ func (c *Client) printPingSummary(report *PingReport) error {
 		report.Sent, report.Received, c.colorizeLossPct(report.LossPct()))
 	if report.Received > 0 {
 		fmt.Printf("rtt: min=%s avg=%s max=%s stddev=%s\n",
-			c.colorizeGreen(msString(report.Min)+"ms"),
-			c.colorizeGreen(msString(report.Avg)+"ms"),
-			c.colorizeGreen(msString(report.Max)+"ms"),
-			c.colorizeGreen(msString(report.Stddev)+"ms"))
+			c.colorizeGreen(msString(report.Min)+msUnit),
+			c.colorizeGreen(msString(report.Avg)+msUnit),
+			c.colorizeGreen(msString(report.Max)+msUnit),
+			c.colorizeGreen(msString(report.Stddev)+msUnit))
 	}
 	return nil
 }
@@ -472,13 +472,13 @@ func (c *Client) printTimingResultsBasic(result *wsstat.Result, count int) {
 	fmt.Printf(
 		"%s: %s (%d %s)\n",
 		rttString,
-		c.colorizeOrange(msString(result.MessageRTT)+"ms"),
+		c.colorizeOrange(msString(result.MessageRTT)+msUnit),
 		result.MessageCount,
 		msgCountString)
 	fmt.Printf(
 		printValueTemp,
 		"Total time",
-		c.colorizeOrange(msString(result.TotalTime)+"ms"))
+		c.colorizeOrange(msString(result.TotalTime)+msUnit))
 	fmt.Println()
 }
 

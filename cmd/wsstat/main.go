@@ -242,6 +242,9 @@ func removedFlagError(fs *flag.FlagSet) error {
 // graceful shutdown (which bounds the close handshake via close-grace). A second signal
 // hard-exits immediately, so a teardown stuck on a non-echoing peer can always be escaped.
 // Exit code 130 = 128 + SIGINT.
+// exitInterrupted is the conventional exit status for termination by SIGINT (128+2).
+const exitInterrupted = 130
+
 func interruptContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sigCh := make(chan os.Signal, 1)
@@ -255,7 +258,7 @@ func interruptContext() (context.Context, context.CancelFunc) {
 		}
 		<-sigCh
 		// revive:disable-next-line:deep-exit second signal force-quits a stuck teardown
-		os.Exit(130)
+		os.Exit(exitInterrupted)
 	}()
 	return ctx, cancel
 }

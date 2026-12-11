@@ -191,9 +191,10 @@ func unofferedSubprotocolHandler(w http.ResponseWriter, r *http.Request) {
 		coderEcho(w, r)
 		return
 	}
-	if conn, ok := rawUpgrade(w, r, map[string]string{
+	conn, ok := rawUpgrade(w, r, map[string]string{
 		"Sec-WebSocket-Protocol": "not-offered-proto",
-	}); ok {
+	})
+	if ok {
 		_, _ = io.Copy(io.Discard, conn)
 		_ = conn.Close()
 	}
@@ -206,9 +207,10 @@ func malformedDeflateHandler(w http.ResponseWriter, r *http.Request) {
 		coderEcho(w, r)
 		return
 	}
-	if conn, ok := rawUpgrade(w, r, map[string]string{
+	conn, ok := rawUpgrade(w, r, map[string]string{
 		"Sec-WebSocket-Extensions": "permessage-deflate; server_max_window_bits=99",
-	}); ok {
+	})
+	if ok {
 		_, _ = io.Copy(io.Discard, conn)
 		_ = conn.Close()
 	}
