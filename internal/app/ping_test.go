@@ -175,11 +175,9 @@ func TestRunPingContextCancelPrintsSummary(t *testing.T) {
 	c := &Client{count: 0, mode: ModePing, interval: 15 * time.Millisecond}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(120 * time.Millisecond)
-		cancel()
-	}()
+	// The deadline stands in for Ctrl-C: RunPing treats any context end alike.
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
 
 	var report *PingReport
 	out := captureStdoutFrom(t, func() error {
@@ -235,11 +233,9 @@ func TestRunPingCancelInterruptsBlockedPing(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(80 * time.Millisecond)
-		cancel()
-	}()
+	// The deadline stands in for Ctrl-C: RunPing treats any context end alike.
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
 
 	start := time.Now()
 	var report *PingReport
