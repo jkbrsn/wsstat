@@ -88,8 +88,7 @@ func runCheckExitCode(t *testing.T, args []string) int {
 	if errors.Is(runErr, errCheckFailed) {
 		return exitCheckFailed
 	}
-	var ce *cliError
-	if errors.As(runErr, &ce) {
+	if ce, ok := errors.AsType[*cliError](runErr); ok {
 		return ce.code
 	}
 	return exitRuntime

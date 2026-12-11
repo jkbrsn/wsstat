@@ -193,8 +193,7 @@ func runPingExitCode(t *testing.T, args []string) int {
 	if errors.Is(runErr, errPingTotalLoss) {
 		return exitRuntime // main exits exitRuntime on this sentinel without extra output
 	}
-	var ce *cliError
-	if errors.As(runErr, &ce) {
+	if ce, ok := errors.AsType[*cliError](runErr); ok {
 		return ce.code
 	}
 	return exitRuntime

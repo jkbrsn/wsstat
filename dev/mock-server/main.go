@@ -273,10 +273,7 @@ func pushBehavior(r *http.Request, conn *websocket.Conn) {
 	defer conn.CloseNow()
 	ctx := context.Background()
 
-	rate := queryInt(r, "rate", 10)
-	if rate < 1 {
-		rate = 1
-	}
+	rate := max(queryInt(r, "rate", 10), 1)
 	ticker := time.NewTicker(time.Second / time.Duration(rate))
 	defer ticker.Stop()
 
@@ -311,10 +308,7 @@ func streamBehavior(r *http.Request, conn *websocket.Conn) {
 		return
 	}
 
-	rate := queryInt(r, "rate", 1)
-	if rate < 1 {
-		rate = 1
-	}
+	rate := max(queryInt(r, "rate", 1), 1)
 	maxCount := queryInt(r, "count", 0) // 0 = unbounded
 
 	// A client disconnect (or close frame) cancels the pump.

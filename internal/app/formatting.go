@@ -68,8 +68,7 @@ func formatElapsed(d time.Duration) string {
 
 func handleConnectionError(err error, address string) error {
 	// A malformed TLS record during the handshake is reported distinctly.
-	var recordErr *tls.RecordHeaderError
-	if errors.As(err, &recordErr) {
+	if _, ok := errors.AsType[*tls.RecordHeaderError](err); ok {
 		return fmt.Errorf("TLS handshake failed connecting to '%s': %w", address, err)
 	}
 	if isTLSCertError(err) {

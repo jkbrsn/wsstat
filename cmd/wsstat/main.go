@@ -195,8 +195,7 @@ func isHelpArg(arg string) bool {
 // exitRuntime for any unclassified error.
 func fail(err error) {
 	code := exitRuntime
-	var ce *cliError
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*cliError](err); ok {
 		code = ce.code
 		if ce.output == app.OutputJSON {
 			if emitErr := app.EmitJSONError(os.Stdout, err); emitErr == nil {
