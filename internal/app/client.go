@@ -199,7 +199,7 @@ func WithMode(mode Mode) Option {
 	return func(c *Client) { c.mode = mode }
 }
 
-// WithStreamOnce makes stream mode exit after the first event.
+// WithStreamOnce makes stream mode exit after the first event; Validate sets the count to 1.
 func WithStreamOnce(once bool) Option {
 	return func(c *Client) { c.once = once }
 }
@@ -470,7 +470,8 @@ func (c *Client) MeasureLatency(
 //   - Ensures buffer and summaryInterval are non-negative
 //
 // Mode-specific count bounds are validated by the caller (cmd) before construction;
-// this method only applies the measure-mode default (count=1 when unset).
+// this method only applies the measure-mode default (count=1 when unset) and the stream
+// --once count of 1.
 func (c *Client) Validate() error {
 	if c.count < 0 {
 		return errors.New("count must be zero or greater")
@@ -521,9 +522,13 @@ func (c *Client) Validate() error {
 	}
 
 	if c.mode == ModeStream {
-		if c.once && c.count > 1 {
+		if !c.once {
+			return nil
+		}
+		if c.count > 1 {
 			return errors.New("count must be 0 or 1 when --once is set")
 		}
+		c.count = 1
 		return nil
 	}
 

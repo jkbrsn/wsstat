@@ -659,9 +659,6 @@ func runStream(args []string) (err error) {
 	}
 	defer deferSinkClose(&err, closeSink, out)
 
-	if client.Once() {
-		return runtimeErr(out, client.StreamSubscriptionOnce(ctx, target))
-	}
 	return runtimeErr(out, client.StreamSubscription(ctx, target))
 }
 

@@ -406,8 +406,8 @@ func (c *Client) StreamSubscription(ctx context.Context, target *url.URL) error 
 	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
 }
 
-// printStreamHeader prints the request details and, in text mode, the streaming banner. -q
-// suppresses both.
+// printStreamHeader prints the request details and, in text mode, the streaming banner. --once
+// omits the banner, since a single event follows; -q suppresses the whole header.
 func (c *Client) printStreamHeader(wsClient *wsstat.WSStat) error {
 	if c.quiet {
 		return nil
@@ -416,40 +416,12 @@ func (c *Client) printStreamHeader(wsClient *wsstat.WSStat) error {
 	if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
 		return err
 	}
-	if c.output == OutputText {
-		fmt.Fprintln(c.out())
+	if c.output != OutputText {
+		return nil
+	}
+	fmt.Fprintln(c.out())
+	if !c.once {
 		fmt.Fprintln(c.out(), c.colorizeOrange("Streaming subscription events"))
 	}
 	return c.writeErr()
-}
-
-// StreamSubscriptionOnce establishes a WebSocket connection, receives exactly one event,
-// prints it, and exits. This is equivalent to StreamSubscription with count=1, but optimized
-// for the single-message case.
-//
-// Validation ensures count equals 1 when using this mode.
-func (c *Client) StreamSubscriptionOnce(ctx context.Context, target *url.URL) error {
-	originalCount := c.count
-	c.count = 1
-	defer func() { c.count = originalCount }()
-
-	wsClient, subscription, err := c.openSubscription(ctx, target)
-	if err != nil {
-		return err
-	}
-	defer wsClient.Close()
-
-	if !c.quiet {
-		result := wsClient.ExtractResult()
-		if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
-			subscription.Cancel()
-			<-subscription.Done()
-			return err
-		}
-	}
-
-	if c.output == OutputText {
-		fmt.Fprintln(c.out())
-	}
-	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
 }

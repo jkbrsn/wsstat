@@ -45,11 +45,13 @@ func TestClientValidate(t *testing.T) {
 	t.Run("stream once with count 0 ok", func(t *testing.T) {
 		c := &Client{mode: ModeStream, once: true}
 		require.NoError(t, c.Validate())
+		assert.Equal(t, 1, c.Count())
 	})
 
 	t.Run("stream once with count 1 ok", func(t *testing.T) {
 		c := &Client{mode: ModeStream, once: true, count: 1}
 		require.NoError(t, c.Validate())
+		assert.Equal(t, 1, c.Count())
 	})
 
 	t.Run("stream once forbids count > 1", func(t *testing.T) {

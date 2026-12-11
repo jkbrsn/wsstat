@@ -765,3 +765,32 @@ func TestStreamEndErr(t *testing.T) {
 		})
 	}
 }
+
+// TestStreamSubscriptionOnce pins --once: one event, no streaming banner, and no header at all
+// under -q.
+func TestStreamSubscriptionOnce(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, quiet bool) string {
+		t.Helper()
+		target := newBurstCloseServer(t, []string{"a", "b"})
+		var out bytes.Buffer
+		c := NewClient(WithMode(ModeStream), WithStreamOnce(true), WithQuiet(quiet),
+			WithTextMessages([]string{"start"}), WithColorMode("never"), WithStdout(&out))
+		require.NoError(t, c.Validate())
+		require.NoError(t, c.StreamSubscription(t.Context(), target))
+		return out.String()
+	}
+
+	t.Run("text", func(t *testing.T) {
+		t.Parallel()
+		out := run(t, false)
+		assert.NotContains(t, out, "Streaming subscription events")
+		assert.Contains(t, out, "] a\n")
+		assert.NotContains(t, out, "] b\n")
+	})
+
+	t.Run("quiet", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "a\n", run(t, true))
+	})
+}
