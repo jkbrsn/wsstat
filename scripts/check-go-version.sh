@@ -30,8 +30,14 @@ for f in .github/workflows/*.yml; do
   done < <(sed -nE 's/^[[:space:]]*GO_VERSION:[[:space:]]*([0-9.]+).*$/\1/p' "$f")
 done
 
-check "snapcraft.yaml go tarball" \
-  "$(sed -nE 's#.*go\.dev/dl/go([0-9.]+)\.linux-amd64.*#\1#p' snap/snapcraft.yaml)"
+# One Go tarball per snap platform; check each, and require both amd64 and arm64.
+for arch in amd64 arm64; do
+  grep -q "go\.dev/dl/go[0-9.]*\.linux-$arch\.tar\.gz" snap/snapcraft.yaml || \
+    { echo "::error::snapcraft.yaml: no linux-$arch Go tarball"; fail=1; }
+done
+while read -r line; do
+  check "snapcraft.yaml go tarball (${line#* })" "${line%% *}"
+done < <(sed -nE 's#.*go\.dev/dl/go([0-9.]+)\.linux-([a-z0-9]+)\.tar\.gz.*#\1 \2#p' snap/snapcraft.yaml)
 
 [[ "$fail" == 0 ]] && echo "Go version aligned across repo: $canon"
 exit "$fail"

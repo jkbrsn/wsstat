@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stream -o json` emits per-frame subscription errors as `subscription_error` records on stdout instead of plain text on stderr, so the NDJSON stream is a complete record of the run. A normal or going-away close is no longer reported as a subscription error in any output mode; the summary still records it.
 - `-v`/`-vv` and JSON output (`target.tls.curve`, `target.tls.hello_retry_request`) report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest; `%+v` on a `Result` prints both.
 - Releases publish static binaries for Linux (386, amd64, arm64), macOS (amd64, arm64) and Windows (386, amd64, arm64), named `wsstat-<tag>-<os>-<arch>`, plus a `SHA256SUMS` file; previously only a Linux/amd64 binary without checksums was published.
+- The snap is published for arm64 as well as amd64.
 - (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
 
 ### Changed

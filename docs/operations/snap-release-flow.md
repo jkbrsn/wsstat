@@ -1,6 +1,6 @@
 # Snap release flow
 
-_Last updated: 2026-06-24_
+_Last updated: 2026-12-11_
 
 How the `wsstat` snap gets built, uploaded, and promoted.
 
@@ -8,7 +8,8 @@ How the `wsstat` snap gets built, uploaded, and promoted.
 
 Snap revisions are produced **only by the `Manual Release` GitHub Actions workflow**
 (`.github/workflows/release.yml`), never automatically on `main` pushes. Each release
-uploads one revision to the store and releases it to `latest/edge`. Promotion to
+uploads one revision per architecture (`amd64`, `arm64`) to the store and releases each
+to `latest/edge`. Promotion to
 `beta`, `candidate`, and `stable` is done by hand from the Snapcraft web UI.
 
 ## Why it works this way
@@ -41,16 +42,20 @@ it again (snap dashboard → Builds → "Disconnect repo").
    _prerelease_ to cut an `-rc.N` tag.
 3. The workflow tests, lints, creates or reuses the remote release tag, generates
    the changelog, and publishes the GitHub Release.
-4. The `snap` job checks out that release tag, runs `snapcore/action-build`,
-   then `snapcore/action-publish` with `release: edge`.
-5. The new revision lands on `latest/edge` and appears under "Revisions available to
-   release" in the web UI.
+4. The `snap` job runs once per architecture (a matrix: `amd64` on `ubuntu-24.04`,
+   `arm64` on `ubuntu-24.04-arm`). Each leg checks out that release tag, runs
+   `snapcore/action-build` (a native build of the platform matching the runner), then
+   `snapcore/action-publish` with `release: edge`. The legs are independent: one
+   failing does not cancel the other.
+5. The new revisions (one per architecture, same version) land on `latest/edge` and
+   appear under "Revisions available to release" in the web UI.
 
 ## Promotion (manual)
 
 Snap dashboard → **Releases**. The revisions list is shared store state, independent of
 how a revision was built. Drag (or use the Release button on) the new revision up to
-`candidate`/`stable` when you're satisfied with it.
+`candidate`/`stable` when you're satisfied with it. Promote the `amd64` and `arm64`
+revisions of a release together so the channels stay in step across architectures.
 
 ## Configuration
 
@@ -61,3 +66,8 @@ how a revision was built. Drag (or use the Release button on) the new revision u
   `git describe --tags --abbrev=7`. The `snap` job checks out the release tag first so
   the revision reads as the clean tag (e.g. `v2.2.1`) rather than a `-N-g<sha>` describe
   from a later commit. This is why the job needs `fetch-depth: 0`.
+- **Architectures:** `snap/snapcraft.yaml` declares one `platforms` entry per
+  architecture, each built natively. The `go-deps` part picks its Go tarball with
+  `on <arch>` grammar (one URL per architecture); `scripts/check-go-version.sh` checks
+  every tarball against go.mod's toolchain. Adding an architecture means a new
+  `platforms` entry, a new tarball line, and a new matrix leg in the `snap` job.

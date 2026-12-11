@@ -327,9 +327,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   snap:
-    name: "Build & publish snap to edge"
+    name: "Build & publish snap to edge (${{ matrix.arch }})"
     needs: [release]
-    runs-on: ubuntu-24.04
+    # Native build per platform in snap/snapcraft.yaml (build-on == build-for).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -365,7 +374,7 @@ jobs:
             echo "- Version bump:      ${{ needs['version-bump-check'].result }}"
             echo "- Quality gates:     ${{ needs.quality.result }}"
             echo "- Release:           ${{ needs.release.result }}"
-            echo "- Snap (edge):       ${{ needs.snap.result }}"
+            echo "- Snap (edge, all):  ${{ needs.snap.result }}"
             echo ""
             # Only print release details/links if the release job succeeded and produced outputs
             if [ "${{ needs.release.result }}" = "success" ] && [ -n "${{ needs.release.outputs.tag }}" ]; then
