@@ -68,7 +68,7 @@ type Result struct {
 	MessageRTT    time.Duration // Time to send message and receive response
 
 	// Cumulative durations over the connection timeline
-	DNSLookupDone        time.Duration // Time to resolve DNS (might be redundant with DNSLookup)
+	DNSLookupDone        time.Duration // Time to resolve DNS; always equals DNSLookup
 	TCPConnected         time.Duration // Time until the TCP connection is established
 	TLSHandshakeDone     time.Duration // Time until the TLS handshake is completed
 	WSHandshakeDone      time.Duration // Time until the WS handshake is completed
@@ -161,8 +161,7 @@ func (r *Result) printURLAndIPSection(s fmt.State) {
 }
 
 // printTLSSectionIfPresent prints TLS handshake details and certificate information
-// if TLSState is set. It ends with a blank line only when TLS details are printed,
-// matching previous behavior.
+// if TLSState is set. It ends with a blank line only when TLS details are printed.
 func (r *Result) printTLSSectionIfPresent(s fmt.State) {
 	if r.TLSState == nil {
 		return
@@ -205,7 +204,7 @@ func (r *Result) printHeadersSection(s fmt.State) {
 	fmt.Fprintln(s)
 }
 
-// printDurationsSection prints the durations table exactly as before.
+// printDurationsSection prints the durations table.
 func (r *Result) printDurationsSection(s fmt.State) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "DNS lookup:     %4d ms\n", int(r.DNSLookup/time.Millisecond))

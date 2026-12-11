@@ -11,12 +11,12 @@ Several library behaviors are honest only for the wsstat CLI's lockstep dial →
 
 The v3 library works correctly for the CLI but misleads external importers:
 
-1. **Silent write failures.** `WriteMessage`/`WriteMessageJSON` (wsstat.go:569, 583) return nothing; a JSON marshal failure or a drop-during-close is logged at debug and vanishes. For a measurement library, a failed send is a result the caller needs.
-2. **Unreachable subscription demux.** `SubscriptionOptions.decoder`/`matcher` (subscription.go:47, 51) are unexported with no setters; only same-package tests can populate them. External callers can run exactly one subscription — `dispatchIncoming` delivers matcherless frames only when `len(states) == 1` (subscription.go:374, 394) — and registering a second silently routes frames to *neither*.
-3. **Inconsistent error surface.** The package launders message types into stable ints so the transport can swap (wsstat.go:57-65), yet: `ReadMessage` passes raw coder close errors through (`classifyReadErr`, wsstat.go:631-641), forcing callers to import coder/websocket to classify them; a read blocked at Close time returns `ws.ctx.Err()` = `context.Canceled` (wsstat.go:678) instead of `ErrClosed`; `Subscribe` returns an ad-hoc `errors.New("websocket connection is not established")` (subscription.go:158-160) instead of the existing `ErrConnectionNotEstablished` sentinel.
-4. **Bounded idle lifetime.** With no active subscription, `readFrame` applies `ws.timeout` (default 5s) to every read (wsstat.go:375-390); a deadline hit takes the pump's error path and closes the connection (wsstat.go:334-340). "Dial, wait 6s, ping" fails with default config, undocumented.
-5. **internal/app ceremony.** 25 `WithX` options (client.go:129-267) plus 10 getters (client.go:271-301) exist so the CLI can read back values it just set; count/once validation is duplicated between `Validate` (client.go:433-441) and cmd/wsstat (main.go:256, 299-305). `StreamSubscriptionOnce` duplicates `StreamSubscription` via a `c.count` defer-restore hack (subscription.go:229-231) and has already drifted (a blank line escapes the quiet guard, subscription.go:106-110). The output layer hardcodes stdout across ~55 call sites with a split write-error policy (JSON propagates, output.go:99-108; text swallows, e.g. output.go:127).
-6. **Result formatting.** `printURLAndIPSection` dereferences `r.URL` without a nil check (result.go:128-142) — garbled `%!v(PANIC=...)` output on a zero-value Result — and all durations truncate to integer milliseconds (result.go:95, 193-204), so a latency tool prints "0 ms" on localhost.
+1. **Silent write failures.** `WriteMessage`/`WriteMessageJSON` (wsstat.go) return nothing; a JSON marshal failure or a drop-during-close is logged at debug and vanishes. For a measurement library, a failed send is a result the caller needs.
+2. **Unreachable subscription demux.** `SubscriptionOptions.decoder`/`matcher` (subscription.go) are unexported with no setters; only same-package tests can populate them. External callers can run exactly one subscription — `dispatchIncoming` delivers matcherless frames only when `len(states) == 1` — and registering a second silently routes frames to *neither*.
+3. **Inconsistent error surface.** The package launders message types into stable ints so the transport can swap (the `TextMessage`/`BinaryMessage` consts in wsstat.go), yet: `ReadMessage` passes raw coder close errors through (`classifyReadErr`), forcing callers to import coder/websocket to classify them; a read blocked at Close time returns `ws.ctx.Err()` = `context.Canceled` instead of `ErrClosed`; `Subscribe` returns an ad-hoc `errors.New("websocket connection is not established")` instead of the existing `ErrConnectionNotEstablished` sentinel.
+4. **Bounded idle lifetime.** With no active subscription, `readFrame` applies `ws.timeout` (default 5s) to every read; a deadline hit takes `readPump`'s error path and closes the connection. "Dial, wait 6s, ping" fails with default config, undocumented.
+5. **internal/app ceremony.** 25 `WithX` options plus 10 getters (client.go) exist so the CLI can read back values it just set; count/once validation is duplicated between `Client.Validate` and the cmd/wsstat flag builders. `StreamSubscriptionOnce` duplicates `StreamSubscription` via a `c.count` defer-restore hack and has already drifted (a blank line escapes the quiet guard). The output layer hardcodes stdout across ~55 call sites with a split write-error policy (JSON propagates via `printJSONLine`; text swallows).
+6. **Result formatting.** `printURLAndIPSection` dereferences `r.URL` without a nil check — garbled `%!v(PANIC=...)` output on a zero-value Result — and all durations truncate to integer milliseconds (`formatCompact`, `printDurationsSection`), so a latency tool prints "0 ms" on localhost.
 
 **Constraints:**
 
@@ -53,8 +53,8 @@ func (ws *WSStat) WriteMessageJSON(v any) error
 
 Steps:
 
-1. `enqueueWrite` (wsstat.go:547-563) already returns `bool`; map `false` → `ErrClosed` in both public methods.
-2. Move the write-timing stamp from the public methods into `writePump`, around the successful `conn.Write` (wsstat.go:419-425 region): append to `timings.messageWrites` only after `conn.Write` returns nil. Enqueue order equals pump processing order (single channel, single consumer), so ledger pairing is preserved and a full `writeChan` no longer backdates RTT for pipelined callers.
+1. `enqueueWrite` already returns `bool`; map `false` → `ErrClosed` in both public methods.
+2. Move the write-timing stamp from the public methods into `writePump`, around the successful `conn.Write`: append to `timings.messageWrites` only after `conn.Write` returns nil. Enqueue order equals pump processing order (single channel, single consumer), so ledger pairing is preserved and a full `writeChan` no longer backdates RTT for pipelined callers.
 3. A `conn.Write` failure already ends the pump and triggers Close; keep that, but raise the log from debug to warn — it is now the only place a wire-level write failure is recorded.
 4. Update `examples/main.go`, internal/app call sites, and godoc ("Sets time: MessageWrites" comments).
 
@@ -62,7 +62,7 @@ Steps:
 
 **Goal:** Multi-subscription demux is usable, or a second subscription is an explicit error — never silent misrouting.
 
-Export the two hook types and fields (subscription.go:30, 34, 47, 51):
+Export the two hook types and fields (`subscriptionDecoder`, `subscriptionMatcher`, `SubscriptionOptions.decoder`/`matcher`):
 
 ```go
 // Decoder optionally decodes a frame before matching/delivery.
@@ -83,7 +83,7 @@ type SubscriptionOptions struct {
 
 Steps:
 
-1. Rename the unexported types/fields; `Subscribe` (subscription.go:180-181) and `dispatchIncoming` need only the field renames.
+1. Rename the unexported types/fields; `Subscribe` and `dispatchIncoming` need only the field renames.
 2. ~~Guard the silent-misroute hole~~ — **done in v3**: `registerSubscription` returns `ErrSubscriptionConflict` and the check runs under the same write lock as the insert. Note the landed guard is stricter than this step originally specified: it also rejects a *matcherless* new subscription alongside a *matched* existing one, because `deliverAll := len(states) == 1` would leave the new one silent too. When `Matcher` becomes settable, that arm is what has to relax — a matcherless subscription may then coexist with matched ones only if the intended semantics for unmatched frames are settled first (see step 5).
 3. ~~Fix the doc comment advertising "internal matching heuristics (such as explicit IDs)"~~ — **done in v3**.
 4. Same-package tests that set `decoder:`/`matcher:` literals update mechanically.
@@ -93,7 +93,7 @@ Steps:
 
 **Goal:** Callers classify every failure with `errors.Is` against package sentinels and never import coder/websocket.
 
-Add to the sentinel block (wsstat.go:69-75):
+Add to the sentinel block (`ErrClosed` et al. in wsstat.go):
 
 ```go
 // ErrNormalClosure is returned by reads when the peer closed the connection
@@ -103,9 +103,9 @@ var ErrNormalClosure = errors.New("wsstat: connection closed by peer")
 
 Steps:
 
-1. `classifyReadErr` (wsstat.go:631-641): wrap normal/going-away closes as `fmt.Errorf("%w: %w", ErrNormalClosure, err)` instead of passing raw coder errors through; keep the "unexpected close error" wrap for other statuses (consider a second sentinel `ErrUnexpectedClosure` so that class is also branchable).
-2. `ReadMessage`'s ctx-done branch (wsstat.go:678): return `ErrClosed` instead of `ws.ctx.Err()`.
-3. `Subscribe` (subscription.go:158-160): return `ErrConnectionNotEstablished`.
+1. `classifyReadErr`: wrap normal/going-away closes as `fmt.Errorf("%w: %w", ErrNormalClosure, err)` instead of passing raw coder errors through; keep the "unexpected close error" wrap for other statuses (consider a second sentinel `ErrUnexpectedClosure` so that class is also branchable).
+2. `ReadMessage`'s ctx-done branch: return `ErrClosed` instead of `ws.ctx.Err()`.
+3. `Subscribe`'s not-established check: return `ErrConnectionNotEstablished`.
 4. Audit remaining `errors.New` returns in the root package for the same treatment.
 5. Regression boundary: `TestReadMessageDoesNotMaskCloseError` and `TestCloseHandshakeStatus` in wsstat_test.go assert the current shapes — update them deliberately as part of this component, not incidentally.
 
@@ -113,7 +113,7 @@ Steps:
 
 **Goal:** A quiet connection with no subscription stays open; the read deadline becomes a keepalive tick.
 
-`readFrame` already distinguishes a deadline hit from a real error via `deadlineHit` (wsstat.go:388). In `readPump`'s error path (wsstat.go:334-340), the subscription case continues the loop; extend the same treatment to the no-subscription case **when no consumer is blocked in ReadMessage** — a deadline hit with a pending read must still surface as a timeout error.
+`readFrame` already distinguishes a deadline hit from a real error via `deadlineHit`. In `readPump`'s error path, the subscription case continues the loop; extend the same treatment to the no-subscription case **when no consumer is blocked in ReadMessage** — a deadline hit with a pending read must still surface as a timeout error.
 
 Sketch: track pending reads with an `atomic.Int64` incremented on entry to `ReadMessage`/`ReadMessageJSON`'s blocking select and decremented on exit:
 
@@ -129,7 +129,7 @@ Document on `WithTimeout` (and `DialContext`) that the timeout bounds dial and e
 
 **Goal:** The app layer stops wearing a public-library costume; one validation site, one output writer, one write-error policy.
 
-1. **Config struct.** Replace `NewClient(opts ...Option)` (client.go:114-126), the 25 options, and the getters with:
+1. **Config struct.** Replace `NewClient(opts ...Option)`, the 25 options, and the getters with:
 
    ```go
    type Config struct {
@@ -145,26 +145,26 @@ Document on `WithTimeout` (and `DialContext`) that the timeout bounds dial and e
    func NewClient(cfg Config) (*Client, error)  // absorbs Validate()
    ```
 
-   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (main.go:256, 299-305 vs client.go:433-441) collapse into `NewClient`. The few getters the CLI genuinely needs (`Output()`, `ResponseFilePath()`, `Once()` at main.go:360, 388, 426, 433) either stay as the only survivors or the CLI reads its own flag values.
+   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (cmd/wsstat flag builders vs `Client.Validate`) collapse into `NewClient`. The few getters the CLI genuinely needs (`Output()`, `ResponseFilePath()`, `Once()`, read in cmd/wsstat/main.go) either stay as the only survivors or the CLI reads its own flag values.
 
-2. **Delete `StreamSubscriptionOnce`** (subscription.go:239-263). `NewClient` sets `Count = 1` when `Once` is set; `runStream` calls `StreamSubscription` unconditionally. Gate the banner on `!c.once` if the once path's missing banner is intentional. This removes the defer-restore mutation (subscription.go:229-231) and fixes the `-q` blank-line drift (subscription.go:106-110) in one move.
+2. **Delete `StreamSubscriptionOnce`** (internal/app/subscription.go). `NewClient` sets `Count = 1` when `Once` is set; `runStream` calls `StreamSubscription` unconditionally. Gate the banner on `!c.once` if the once path's missing banner is intentional. This removes the defer-restore mutation and fixes the `-q` blank-line drift in one move.
 
-3. **Inject `Out io.Writer`.** Route all ~55 direct `fmt.Print*`/`os.Stdout` sites in output.go through `c.out` (mirroring `debugW`, client.go:107). Retire `captureStdoutFrom` (testing_helpers_test.go:22); output tests assert against a `bytes.Buffer` and can run `t.Parallel`.
+3. **Inject `Out io.Writer`.** Route all ~55 direct `fmt.Print*`/`os.Stdout` sites in output.go through `c.out` (mirroring `debugW` in client.go). Retire `captureStdoutFrom` (testing_helpers_test.go); output tests assert against a `bytes.Buffer` and can run `t.Parallel`.
 
-4. **One write-error policy: propagate.** Text-path prints adopt the JSON path's behavior (output.go:99-108): return write errors so EPIPE exits non-zero under every output mode. Also fix `runSubscriptionLoop`'s closed-channel busy-spin (subscription.go:88-90): set the drained channel variable to nil on `!ok` instead of `continue`.
+4. **One write-error policy: propagate.** Text-path prints adopt the JSON path's behavior (`printJSONLine`): return write errors so EPIPE exits non-zero under every output mode.
 
 ### 6) Result formatting (v3-patch eligible)
 
 **Goal:** The formatter never garbles and sub-millisecond latencies are visible.
 
-- Nil-check `r.URL` in `printURLAndIPSection` (result.go:128-142); print `<no url>` or skip the section.
-- Replace integer-ms truncation (result.go:95, 193-204) with the CLI's precision approach (up to 3 decimals; internal/app/formatting.go already does this) so `%+v` on a Result matches the tool's own standard.
+- Nil-check `r.URL` in `printURLAndIPSection`; print `<no url>` or skip the section.
+- Replace integer-ms truncation (`formatCompact`, `printDurationsSection`) with the CLI's precision approach (up to 3 decimals; internal/app/formatting.go already does this) so `%+v` on a Result matches the tool's own standard.
 
 ### 7) Expose per-pair message RTTs
 
 **Goal:** Consumers can read individual send→receive round trips, not just the mean.
 
-The core already records paired `messageWrites`/`messageReads` ledgers (wsstat.go:230-231) and aggregates them to a single `Result.MessageRTT` mean (wsstat.go:264-269). Expose the per-pair detail:
+The core already records paired `messageWrites`/`messageReads` ledgers (`wsTimings`) and aggregates them to a single `Result.MessageRTT` mean (`calculateResultLocked`). Expose the per-pair detail:
 
 ```go
 // MessageRTTs returns one duration per FIFO-paired write/read; unpaired
@@ -226,3 +226,4 @@ Each phase leaves the tree green; 1–2 are mechanical, 3–4 carry the behavior
 - Fold clean-close into `ErrClosed` instead of a separate `ErrNormalClosure`? Separate is proposed: "we closed" vs "peer closed" is a distinction measurement callers act on.
 - Should `WriteMessage` optionally block until wire-write (a `WriteMessageSync` or option) for callers who want hard delivery confirmation? Deferred unless a concrete consumer asks.
 - Keep any getters on `app.Client`, or have cmd/wsstat track the three values it needs from its own flags? Cosmetic; decide at implementation.
+- Drop `Result.DNSLookupDone`? It always equals `DNSLookup` (DNS is the first phase), so it carries no information; removing it is a breaking change, so v4 only.
