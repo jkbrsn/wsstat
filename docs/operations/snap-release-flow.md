@@ -9,8 +9,8 @@ How the `wsstat` snap gets built, uploaded, and promoted.
 Snap revisions are produced **only by the `Manual Release` GitHub Actions workflow**
 (`.github/workflows/release.yml`), never automatically on `main` pushes. Each release
 uploads one revision per architecture (`amd64`, `arm64`) to the store and releases each
-to `latest/edge`. Promotion to
-`beta`, `candidate`, and `stable` is done by hand from the Snapcraft web UI.
+to `latest/edge`. Promotion to `beta`, `candidate`, and `stable` is done by hand from the
+Snapcraft web UI.
 
 ## Why it works this way
 

@@ -21,6 +21,5 @@
   reachable; public surface addition, so v4 — see `docs/plans/v4-api-plan.md`. Open questions
   for when it lands: whether unmatched frames fall through to `readChan` or are dropped, and
   how the per-subscription counters attribute a frame that several matchers claim.
-- MacOS support
-  - Homebrew tap
-    - Initially self-maintained, e.g. new repo `github.com/jkbrsn/homebrew-wsstat` + `brew tap-new jkbrsn/wsstat` etc.
+- MacOS: Homebrew tap (darwin binaries already ship with each release)
+  - Initially self-maintained, e.g. new repo `github.com/jkbrsn/homebrew-wsstat` + `brew tap-new jkbrsn/wsstat` etc.

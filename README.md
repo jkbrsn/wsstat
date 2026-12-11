@@ -87,8 +87,8 @@ Download the binary for your platform and the checksums, then verify:
 
 ```sh
 TAG=<tag>; ASSET=wsstat-$TAG-linux-amd64  # or e.g. wsstat-$TAG-darwin-arm64
-wget https://github.com/jkbrsn/wsstat/releases/download/$TAG/$ASSET
-wget https://github.com/jkbrsn/wsstat/releases/download/$TAG/SHA256SUMS
+curl -fLO https://github.com/jkbrsn/wsstat/releases/download/$TAG/$ASSET
+curl -fLO https://github.com/jkbrsn/wsstat/releases/download/$TAG/SHA256SUMS
 grep " $ASSET\$" SHA256SUMS | sha256sum -c  # macOS: ... | shasum -a 256 -c
 ```
 
