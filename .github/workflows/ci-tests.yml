@@ -11,14 +11,28 @@ on:
 permissions:
   contents: read
 
+env:
+  GO_VERSION: 1.27.5
+
 jobs:
   quality:
     uses: ./.github/workflows/quality-gates.yml
 
+  smoke:
+    name: Smoke test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # Dockerized mock server + host-built binary; see dev/README.md.
+      - run: make smoke
+
   summary:
     name: CI Summary
     runs-on: ubuntu-24.04
-    needs: [quality]
+    needs: [quality, smoke]
     if: always() # Always run, even if earlier jobs fail
     steps:
       - name: Write CI summary
@@ -27,6 +41,7 @@ jobs:
             echo "## 🧪 CI Test Summary"
             echo ""
             echo "- **Quality gates (lint, unit race/flaky, vuln scan):** ${{ needs.quality.result }}"
+            echo "- **Smoke:** ${{ needs.smoke.result }}"
             echo ""
             echo "### Commit"
             echo "[${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})"
@@ -39,5 +54,5 @@ jobs:
 
       # Single aggregate check: fails unless every gate succeeded.
       - name: Require all jobs to pass
-        if: needs.quality.result != 'success'
+        if: needs.quality.result != 'success' || needs.smoke.result != 'success'
         run: exit 1
