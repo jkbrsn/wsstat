@@ -10,8 +10,10 @@ on:
         default: false
         type: boolean
 
+# Read-only by default; only the release job, which pushes the tag and publishes the
+# GitHub release, gets write.
 permissions:
-  contents: write
+  contents: read
 
 env:
   GO_VERSION: 1.27.5
@@ -139,7 +141,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       - name: lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: -v
@@ -164,6 +166,8 @@ jobs:
     name: "Build, tag & release (${{ needs.initialize.outputs.version }})"
     needs: [version-bump-check, initialize, go-version-align, test-race, test-flaky, golangci-lint, govulncheck]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       tag:           ${{ steps.compute_tag.outputs.tag }}
       version:       ${{ steps.compute_tag.outputs.version }}
@@ -340,7 +344,7 @@ jobs:
       - name: Generate changelog (RC)
         id: git-cliff-rc
         if: ${{ steps.compute_tag.outputs.is_prerelease == 'true' }}
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           args: --current --tag ${{ steps.compute_tag.outputs.tag }} --no-exec
         env:
@@ -350,7 +354,7 @@ jobs:
       - name: Generate changelog (final release)
         id: git-cliff-final
         if: ${{ steps.compute_tag.outputs.is_prerelease == 'false' }}
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           # If no previous final tag, this produces an empty range; optionally
           # fall back to the root commit if you want *all* history instead.
@@ -360,7 +364,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name:         ${{ steps.compute_tag.outputs.tag }}
           name:             wsstat ${{ steps.compute_tag.outputs.tag }}
@@ -387,10 +391,10 @@ jobs:
         shell: bash
         run: git checkout "${{ needs.release.outputs.tag }}"
 
-      - uses: snapcore/action-build@v1
+      - uses: snapcore/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
         id: build
 
-      - uses: snapcore/action-publish@v1
+      - uses: snapcore/action-publish@214b86e5ca036ead1668c79afb81e550e6c54d40 # v1.2.0
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         with:
