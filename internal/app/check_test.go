@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha1" //nolint:gosec // RFC 6455 mandates SHA-1 for the handshake accept key
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -431,6 +433,111 @@ func TestProbeVersionSendsHostOverride(t *testing.T) {
 	assert.Equal(t, http.StatusUpgradeRequired, status)
 	assert.Equal(t, "vhost.example", gotHost)
 	assert.NotEqual(t, target.Host, gotHost)
+}
+
+// TestProbeTransportErrors drives the version-reject probe's transport through its failure
+// modes. Every target uses an unresolvable host mapped by --resolve, so each case also proves
+// the probe dials the override rather than the system resolver (which would fail on DNS).
+func TestProbeTransportErrors(t *testing.T) {
+	t.Parallel()
+
+	refused, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	refusedAddr := refused.Addr().String()
+	require.NoError(t, refused.Close()) // nothing listens now
+
+	reject := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUpgradeRequired)
+	}
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(reject))
+	t.Cleanup(tlsServer.Close)
+
+	// silent accepts the TCP connection but never answers the request; each connection ends
+	// when the client gives up and closes its side.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = silent.Close() })
+	go func() {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				_ = conn.Close()
+			}()
+		}
+	}()
+
+	tests := []struct {
+		name   string
+		scheme string
+		addr   string // where --resolve sends probe.test
+		check  func(*testing.T, error)
+	}{
+		{
+			name:   "connection refused",
+			scheme: "ws",
+			addr:   refusedAddr,
+			check: func(t *testing.T, err error) {
+				assert.ErrorIs(t, err, syscall.ECONNREFUSED)
+			},
+		},
+		{
+			name:   "untrusted certificate",
+			scheme: "wss",
+			addr:   tlsServer.Listener.Addr().String(),
+			check: func(t *testing.T, err error) {
+				var certErr *tls.CertificateVerificationError
+				assert.ErrorAs(t, err, &certErr)
+			},
+		},
+		{
+			name:   "no response times out",
+			scheme: "ws",
+			addr:   silent.Addr().String(),
+			check: func(t *testing.T, err error) {
+				var netErr net.Error
+				require.ErrorAs(t, err, &netErr)
+				assert.True(t, netErr.Timeout(), "want a timeout, got %v", err)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, port, err := net.SplitHostPort(tc.addr)
+			require.NoError(t, err)
+			c := &Client{
+				mode:     ModeCheck,
+				timeout:  200 * time.Millisecond,
+				resolves: map[string]string{net.JoinHostPort("probe.test", port): "127.0.0.1"},
+			}
+			target := &url.URL{Scheme: tc.scheme, Host: net.JoinHostPort("probe.test", port)}
+			_, _, err = c.probeVersion(t.Context(), target, nil)
+			require.Error(t, err)
+			tc.check(t, err)
+		})
+	}
+
+	// The same TLS server passes once --insecure skips verification, so the certificate is
+	// the only thing that failed above.
+	t.Run("insecure accepts the certificate", func(t *testing.T) {
+		t.Parallel()
+		_, port, err := net.SplitHostPort(tlsServer.Listener.Addr().String())
+		require.NoError(t, err)
+		c := &Client{
+			mode:     ModeCheck,
+			timeout:  2 * time.Second,
+			insecure: true,
+			resolves: map[string]string{net.JoinHostPort("probe.test", port): "127.0.0.1"},
+		}
+		target := &url.URL{Scheme: "wss", Host: net.JoinHostPort("probe.test", port)}
+		status, _, err := c.probeVersion(t.Context(), target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusUpgradeRequired, status)
+	})
 }
 
 // readWSFrame reads and discards one WebSocket frame from a hijacked connection, returning its
