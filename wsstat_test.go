@@ -595,9 +595,9 @@ func TestSubscribeRejectsSecondSubscription(t *testing.T) {
 	<-third.Done()
 }
 
-// TestSubscribeRejectsDuplicateID verifies that a caller-supplied ID cannot reuse a live or
-// ended subscription's ID (which used to overwrite the archived stats silently), and that
-// auto-generated IDs skip any ID a caller already claimed.
+// TestSubscribeRejectsDuplicateID verifies that a caller-supplied ID cannot match a live
+// subscription, that an ended subscription's ID can be reused (replacing its archived stats,
+// as in earlier v3 releases), and that auto-generated IDs skip any ID a caller already claimed.
 func TestSubscribeRejectsDuplicateID(t *testing.T) {
 	ws := New()
 	defer ws.Close()
@@ -612,8 +612,10 @@ func TestSubscribeRejectsDuplicateID(t *testing.T) {
 
 	live.Cancel()
 	<-live.Done()
-	_, err = ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed"})
-	require.ErrorIs(t, err, ErrDuplicateSubscriptionID, "archived ID")
+	reused, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed"})
+	require.NoError(t, err, "an ended subscription's ID is reusable")
+	reused.Cancel()
+	<-reused.Done()
 
 	claimed, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: subscriptionIDPrefix + "1"})
 	require.NoError(t, err)

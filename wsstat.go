@@ -77,7 +77,7 @@ var (
 	ErrSubscriptionConflict = errors.New(
 		"wsstat: a connection supports only one subscription")
 	// ErrDuplicateSubscriptionID is returned by Subscribe when SubscriptionOptions.ID matches a
-	// live or ended subscription on the same WSStat.
+	// live subscription on the same WSStat.
 	ErrDuplicateSubscriptionID = errors.New("wsstat: subscription ID already in use")
 )
 

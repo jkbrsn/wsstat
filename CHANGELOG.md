@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
-- (lib) `Subscribe` returns the new `ErrDuplicateSubscriptionID` sentinel when `SubscriptionOptions.ID` matches a live or ended subscription on the same `WSStat`, instead of silently overwriting the earlier subscription's stats. Auto-generated IDs skip IDs a caller already used.
+- (lib) `Subscribe` returns the new `ErrDuplicateSubscriptionID` sentinel when `SubscriptionOptions.ID` matches a live subscription on the same `WSStat`. Reusing the ID of an ended subscription still works and replaces its stats.
 
 ### Changed
 
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
+- (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
 - (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
 - (lib) `ExtractResult` before a dial, or after a failed one, reports 0 for every phase that did not start or finish instead of negative durations and a `TotalTime` of about 56 years.
 - (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling. A connection failure or server-initiated close still reports its error.
