@@ -58,6 +58,8 @@ type SubscriptionOptions struct {
 }
 
 // SubscriptionStats snapshots per-subscription metrics for reporting through Result.
+// Error is the error that ended the subscription; it is nil when the subscription ended
+// through Cancel, cancellation of its context, or Close on the WSStat.
 type SubscriptionStats struct {
 	FirstEvent       time.Duration
 	LastEvent        time.Duration
@@ -524,7 +526,10 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 		return
 	}
 	state.closed = true
-	if finalErr != nil {
+	// A Close-initiated end reports nil, like Cancel. Close races several finalizers (the
+	// context watcher, Close's own loop, and the read pump with the close-echo error), so
+	// the meaning is decided here, by whether Close has begun, not by which one wins.
+	if finalErr != nil && !ws.closed.Load() {
 		state.stats.finalErr = finalErr
 	}
 	metricsCopy := state.stats

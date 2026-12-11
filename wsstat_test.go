@@ -839,6 +839,33 @@ func TestSubscriptionCancelWithoutTraffic(t *testing.T) {
 	}
 }
 
+// TestSubscriptionCloseReportsNilError pins the meaning of a Close-initiated end: like Cancel,
+// it reports a nil Error. Close used to race three finalizers (the context watcher with nil,
+// Close's own loop with context.Canceled, and the read pump with the close-echo CloseError),
+// so the reported Error depended on scheduling; the iterations give the race room to show.
+func TestSubscriptionCloseReportsNilError(t *testing.T) {
+	for i := range 20 {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("hello")})
+		require.NoError(t, err)
+		select {
+		case msg := <-sub.Updates():
+			require.NoError(t, msg.Err)
+		case <-time.After(time.Second):
+			t.Fatal("no echo delivered")
+		}
+
+		ws.Close()
+		<-sub.Done()
+
+		stats, ok := ws.ExtractResult().Subscriptions[sub.ID]
+		require.True(t, ok)
+		assert.NoError(t, stats.Error, "iteration %d", i)
+	}
+}
+
 func TestPingPong(t *testing.T) {
 	testStart := time.Now()
 	ws := New()
