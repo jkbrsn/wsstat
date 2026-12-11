@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `stream -o json` exits 1 when writing a subscription summary fails, instead of exiting 0 with a truncated stream.
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
 - (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
 - (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.

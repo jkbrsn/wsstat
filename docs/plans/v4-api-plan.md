@@ -145,13 +145,13 @@ Document on `WithTimeout` (and `DialContext`) that the timeout bounds dial and e
    func NewClient(cfg Config) (*Client, error)  // absorbs Validate()
    ```
 
-   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (cmd/wsstat flag builders vs `Client.Validate`) collapse into `NewClient`. The few getters the CLI genuinely needs (`Output()`, `ResponseFilePath()`, `Once()`, read in cmd/wsstat/main.go) either stay as the only survivors or the CLI reads its own flag values.
+   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (cmd/wsstat flag builders vs `Client.Validate`) collapse into `NewClient`. The color-mode and count rules are also checked twice with different messages (`resolveCommon` in cmd/wsstat/config.go and the count checks in `buildMeasure`/`buildStream` vs `Client.Validate`); `NewClient` becomes their only site, together with the text-only-flag rules. The few getters the CLI genuinely needs (`Output()`, `ResponseFilePath()`, `Once()`, read in cmd/wsstat/main.go) either stay as the only survivors or the CLI reads its own flag values.
 
 2. **Delete `StreamSubscriptionOnce`** (internal/app/subscription.go). `NewClient` sets `Count = 1` when `Once` is set; `runStream` calls `StreamSubscription` unconditionally. Gate the banner on `!c.once` if the once path's missing banner is intentional. This removes the defer-restore mutation and fixes the `-q` blank-line drift in one move.
 
 3. **Inject `Out io.Writer`.** Route all ~55 direct `fmt.Print*`/`os.Stdout` sites in output.go through `c.out` (mirroring `debugW` in client.go). Retire `captureStdoutFrom` (testing_helpers_test.go); output tests assert against a `bytes.Buffer` and can run `t.Parallel`.
 
-4. **One write-error policy: propagate.** Text-path prints adopt the JSON path's behavior (`printJSONLine`): return write errors so EPIPE exits non-zero under every output mode.
+4. **One write-error policy: propagate.** Text-path prints adopt the JSON path's behavior (`printJSONLine`): return write errors so EPIPE exits non-zero under every output mode. The JSON path did not fully propagate in v3 either: the stream summary originally discarded its `printJSONLine` error (`printSubscriptionSummary` now returns it). Audit every discarded output error (`_ =`, unchecked `fmt.Print*`) when routing through `c.out`.
 
 ### 6) Result formatting (v3-patch eligible)
 

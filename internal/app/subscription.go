@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,11 +14,25 @@ import (
 	"github.com/jkbrsn/wsstat/v3"
 )
 
-// handleSubscriptionTick handles a subscription tick.
-func (c *Client) handleSubscriptionTick(target *url.URL, result *wsstat.Result) {
-	if !c.quiet {
-		c.printSubscriptionSummary(target, result)
+// handleSubscriptionTick prints a subscription summary unless -q is set, returning its write
+// error.
+func (c *Client) handleSubscriptionTick(target *url.URL, result *wsstat.Result) error {
+	if c.quiet {
+		return nil
 	}
+	return c.printSubscriptionSummary(target, result)
+}
+
+// periodicSummary prints a --summary-interval snapshot, followed by a separating blank line in
+// text mode.
+func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error {
+	if err := c.handleSubscriptionTick(target, wsClient.ExtractResult()); err != nil {
+		return err
+	}
+	if c.output == OutputText {
+		fmt.Println()
+	}
+	return nil
 }
 
 // streamEndErr reports how a stream that ended without a caller interrupt failed its contract:
@@ -139,9 +154,8 @@ func (c *Client) runSubscriptionLoop(
 		case <-sender.c():
 			sender.send(wsClient)
 		case <-tickerC(ticker):
-			c.handleSubscriptionTick(target, wsClient.ExtractResult())
-			if c.output == OutputText {
-				fmt.Println()
+			if err := c.periodicSummary(wsClient, target); err != nil {
+				return err
 			}
 		}
 	}
@@ -161,9 +175,11 @@ func (c *Client) finishSubscription(
 ) error {
 	got, err := c.drainSubscription(subscription, from, limit)
 	result := wsClient.ExtractResult()
-	c.handleSubscriptionTick(target, result)
-	if err != nil || ctx.Err() != nil {
+	if err := errors.Join(err, c.handleSubscriptionTick(target, result)); err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	return streamEndErr(limit, got, result.Subscriptions[subscription.ID].Error)
 }

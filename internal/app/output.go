@@ -291,15 +291,16 @@ func clipToWidth(s string, width int) string {
 	return s
 }
 
-// printSubscriptionSummary prints a subscription summary.
-func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result) {
+// printSubscriptionSummary prints a subscription summary. It returns the JSON write error and,
+// under -v, the timing block's error; like the other text output, the plain text lines do not
+// report write failures.
+func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result) error {
 	if c.output == OutputRaw {
 		// Raw emits payload bytes only; no summary chrome.
-		return
+		return nil
 	}
 	if c.output == OutputJSON {
-		_ = c.printJSONLine(c.subscriptionSummaryJSON(target, result))
-		return
+		return c.printJSONLine(c.subscriptionSummaryJSON(target, result))
 	}
 
 	fmt.Println()
@@ -325,8 +326,9 @@ func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result
 	printSubscriptionStats(result.Subscriptions)
 
 	if c.verbosityLevel >= 1 {
-		_ = c.PrintTimingResults(target, &MeasurementResult{Result: result})
+		return c.PrintTimingResults(target, &MeasurementResult{Result: result})
 	}
+	return nil
 }
 
 // printSubscriptionStats prints per-subscription stats. The CLI runs one subscription per

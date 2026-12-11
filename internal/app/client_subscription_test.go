@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,8 +78,7 @@ func TestSubscriptionJSONOutput(t *testing.T) {
 		}
 		client := &Client{output: OutputJSON}
 		output := captureStdoutFrom(t, func() error {
-			client.printSubscriptionSummary(res.URL, res)
-			return nil
+			return client.printSubscriptionSummary(res.URL, res)
 		})
 		payload := decodeJSONLine(t, output)
 		assert.Equal(t, "subscription_summary", payload["type"])
@@ -521,4 +521,27 @@ func TestStreamSubscriptionInterruptIsNotFailure(t *testing.T) {
 		cancel()
 		return <-errCh
 	})
+}
+
+// TestStreamSubscriptionSummaryWriteError pins that a failed write of the final JSON summary
+// fails the run, so a truncated NDJSON stream cannot exit 0. The server sends no frames, so
+// the summary is the only record written.
+func TestStreamSubscriptionSummaryWriteError(t *testing.T) {
+	target := newBurstCloseServer(t, nil)
+	c := NewClient(
+		WithMode(ModeStream), WithCount(0), WithTextMessages([]string{"start"}),
+		WithOutput(OutputJSON))
+	require.NoError(t, c.Validate())
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	require.NoError(t, w.Close())
+	original := os.Stdout
+	os.Stdout = w // every write fails: the file is closed
+	defer func() { os.Stdout = original }()
+
+	err = c.StreamSubscription(t.Context(), target)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to write JSON output")
 }

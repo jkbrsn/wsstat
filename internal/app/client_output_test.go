@@ -458,8 +458,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 	t.Run("text summary warns at default verbosity", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
 		output := captureStdoutFrom(t, func() error {
-			client.printSubscriptionSummary(target, result)
-			return nil
+			return client.printSubscriptionSummary(target, result)
 		})
 		assert.Contains(t, output, "warning:")
 		assert.Contains(t, output, "http://proxy:8080")
@@ -469,8 +468,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 	t.Run("text summary does not repeat the warning under -v", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never", verbosityLevel: 1}
 		output := captureStdoutFrom(t, func() error {
-			client.printSubscriptionSummary(target, result)
-			return nil
+			return client.printSubscriptionSummary(target, result)
 		})
 		assert.Equal(t, 1, strings.Count(output, "warning:"),
 			"the timing block prints the warning itself")
@@ -479,8 +477,7 @@ func TestProxyAnnotationInStreamOutput(t *testing.T) {
 	t.Run("direct run is unannotated", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
 		output := captureStdoutFrom(t, func() error {
-			client.printSubscriptionSummary(target, &wsstat.Result{URL: target})
-			return nil
+			return client.printSubscriptionSummary(target, &wsstat.Result{URL: target})
 		})
 		assert.NotContains(t, output, "warning:")
 	})
