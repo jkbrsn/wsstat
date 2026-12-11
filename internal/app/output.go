@@ -295,9 +295,6 @@ func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result
 	}
 	if c.output == OutputJSON {
 		_ = c.printJSONLine(c.subscriptionSummaryJSON(target, result))
-		if c.verbosityLevel >= 1 {
-			_ = c.PrintTimingResults(target, &MeasurementResult{Result: result})
-		}
 		return
 	}
 

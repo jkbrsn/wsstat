@@ -313,17 +313,8 @@ func (c *Client) Body() Body { return c.body }
 // Once reports whether stream mode exits after the first event.
 func (c *Client) Once() bool { return c.once }
 
-// ColorMode returns the configured color mode.
-func (c *Client) ColorMode() string { return c.colorMode }
-
-// VerbosityLevel returns the configured verbosity level.
-func (c *Client) VerbosityLevel() int { return c.verbosityLevel }
-
 // Quiet returns whether quiet mode is enabled.
 func (c *Client) Quiet() bool { return c.quiet }
-
-// RPCMethod returns the configured RPC method.
-func (c *Client) RPCMethod() string { return c.rpcMethod }
 
 // TextMessages returns the configured text messages.
 func (c *Client) TextMessages() []string { return c.textMessages }
@@ -502,9 +493,6 @@ func (c *Client) Validate() error {
 
 	if c.count == 0 {
 		c.count = 1
-	}
-	if c.count < 1 {
-		return errors.New("count must be greater than 0")
 	}
 	return nil
 }

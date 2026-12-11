@@ -89,7 +89,6 @@ type subscriptionState struct {
 
 	matcher subscriptionMatcher
 	decoder subscriptionDecoder
-	options SubscriptionOptions
 
 	buffer chan SubscriptionMessage
 	stats  subscriptionMetrics
@@ -176,15 +175,10 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		bufferSize = ws.defaultSubscriptionBuffer
 	}
 
-	parentCtx := ws.ctx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	combinedCtx, cancel := context.WithCancel(parentCtx)
+	combinedCtx, cancel := context.WithCancel(ws.ctx)
 	done := make(chan struct{})
 
 	state := &subscriptionState{
-		options: opts,
 		matcher: opts.matcher,
 		decoder: opts.decoder,
 		buffer:  make(chan SubscriptionMessage, bufferSize),
@@ -248,44 +242,32 @@ func (ws *WSStat) SubscribeOnce(
 		return SubscriptionMessage{}, err
 	}
 
-	updates := sub.Updates()
-	done := sub.Done()
 	var ctxDone <-chan struct{}
 	if ctx != nil {
 		ctxDone = ctx.Done()
 	}
 
-	for {
-		select {
-		case msg, ok := <-updates:
-			if !ok {
-				select {
-				case <-done:
-				default:
-				}
-				return SubscriptionMessage{},
-					errors.New("subscription closed before delivering a message")
-			}
-			if msg.Err != nil {
-				sub.Cancel()
-				<-done
-				return SubscriptionMessage{}, msg.Err
-			}
-			sub.Cancel()
-			<-done
-			return msg, nil
-		case <-done:
-			return SubscriptionMessage{},
-				errors.New("subscription closed before delivering a message")
-		case <-ctxDone:
-			sub.Cancel()
-			<-done
-			if ctx.Err() != nil {
-				return SubscriptionMessage{}, ctx.Err()
-			}
-			return SubscriptionMessage{}, context.Canceled
-		}
+	var msg SubscriptionMessage
+	var ok bool
+	select {
+	case msg, ok = <-sub.Updates():
+	case <-sub.Done():
+	case <-ctxDone:
 	}
+	sub.Cancel()
+	<-sub.Done()
+
+	if !ok {
+		if ctx != nil && ctx.Err() != nil {
+			return SubscriptionMessage{}, ctx.Err()
+		}
+		return SubscriptionMessage{},
+			errors.New("subscription closed before delivering a message")
+	}
+	if msg.Err != nil {
+		return SubscriptionMessage{}, msg.Err
+	}
+	return msg, nil
 }
 
 // trackSubscriptionEvent tracks the first and last events of a subscription.
