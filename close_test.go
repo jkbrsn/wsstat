@@ -68,15 +68,16 @@ func TestCloseEchoNotFabricatedOnReadTimeout(t *testing.T) {
 		if err := rawHandshake(br, conn); err != nil {
 			return
 		}
-		// Hold the connection open, discarding frames, and never echo a close.
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		// Hold the connection open, discarding frames, and never echo a close. The client
+		// forces the socket shut after its close grace; the deadline only bounds a leak.
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(
-		WithTimeout(200*time.Millisecond),
-		WithCloseGrace(800*time.Millisecond),
+		WithTimeout(100*time.Millisecond),
+		WithCloseGrace(300*time.Millisecond),
 		WithDiscardReads(),
 	)
 	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
@@ -108,19 +109,21 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 			return
 		}
 		// Hold the connection open, discarding frames, and never echo a close.
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(
 		WithTimeout(100*time.Millisecond),
-		WithCloseGrace(500*time.Millisecond),
+		WithCloseGrace(300*time.Millisecond),
 		WithDiscardReads(),
 	)
 	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
-	// Do not close; the bounded read times out and the pump tears down on its own.
-	time.Sleep(900 * time.Millisecond)
+	// Do not close; the bounded read times out and the pump tears down on its own. teardown
+	// clears conn only once the closing handshake has run and both pumps have exited.
+	require.Eventually(t, func() bool { return ws.conn.Load() == nil },
+		2*time.Second, 5*time.Millisecond, "read pump never tore the connection down")
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(), "no close frame was ever read")
 	ws.Close()
 }
@@ -193,7 +196,8 @@ func TestReceivedCloseStatusSwallowedEcho(t *testing.T) {
 	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Let the pump drain the flood into the channel until it blocks on the full buffer,
 	// releasing coder's read mutex to the close handshake.
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool { return len(ws.readChan) == cap(ws.readChan) },
+		2*time.Second, time.Millisecond, "read pump never filled its channel")
 	require.NoError(t, ws.CloseWith(1000, ""))
 	assert.Equal(t, 1000, ws.ReceivedCloseStatus(),
 		"echo consumed by coder's close handshake must still surface")
