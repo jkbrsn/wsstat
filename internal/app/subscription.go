@@ -37,9 +37,11 @@ func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error
 
 // streamEndErr reports how a stream that ended without a caller interrupt failed its contract:
 // it ended on an error other than a normal or going-away close, or before delivering the
-// limit's worth of frames. It returns nil for a clean end.
+// limit's worth of frames. It returns nil for a clean end. context.Canceled counts as clean: it
+// only follows a cancel, here the loop's own at the count limit, and the core can report it
+// instead of nil when a frame arrives between the cancel and the subscription's teardown.
 func streamEndErr(limit, got int, final error) error {
-	abnormal := final != nil && !isNormalClose(final)
+	abnormal := final != nil && !isNormalClose(final) && !errors.Is(final, context.Canceled)
 	short := limit > 0 && got < limit
 	switch {
 	case abnormal && short:

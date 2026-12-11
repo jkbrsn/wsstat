@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -664,4 +665,39 @@ func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
 		return nil
 	})
 	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out)
+}
+
+// TestStreamEndErr pins the stream end classification, including a context.Canceled final
+// error, which the core can report after the loop's own Cancel at the count limit.
+func TestStreamEndErr(t *testing.T) {
+	normal := websocket.CloseError{Code: websocket.StatusNormalClosure}
+	goingAway := websocket.CloseError{Code: websocket.StatusGoingAway}
+	policy := websocket.CloseError{Code: websocket.StatusPolicyViolation}
+	cases := []struct {
+		name  string
+		limit int
+		got   int
+		final error
+		want  string
+	}{
+		{"count met, canceled", 2, 2, context.Canceled, ""},
+		{"count met, nil", 2, 2, nil, ""},
+		{"unbounded, normal close", 0, 3, normal, ""},
+		{"unbounded, going away", 0, 3, goingAway, ""},
+		{"unbounded, policy close", 0, 3, policy, "stream ended: "},
+		{"unbounded, EOF", 0, 3, io.EOF, "stream ended: EOF"},
+		{"short, normal close", 5, 3, normal, "stream ended after 3 of 5 messages"},
+		{"short, EOF", 5, 3, io.EOF, "stream ended after 3 of 5 messages: EOF"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := streamEndErr(tc.limit, tc.got, tc.final)
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
