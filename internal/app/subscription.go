@@ -9,15 +9,41 @@ import (
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jkbrsn/wsstat/v3"
 )
 
 // handleSubscriptionTick handles a subscription tick.
-func (c *Client) handleSubscriptionTick(wsClient *wsstat.WSStat, target *url.URL) {
-	result := wsClient.ExtractResult()
+func (c *Client) handleSubscriptionTick(target *url.URL, result *wsstat.Result) {
 	if !c.quiet {
 		c.printSubscriptionSummary(target, result)
 	}
+}
+
+// streamEndErr reports how a stream that ended without a caller interrupt failed its contract:
+// it ended on an error other than a normal or going-away close, or before delivering the
+// limit's worth of frames. It returns nil for a clean end.
+func streamEndErr(limit, got int, final error) error {
+	abnormal := final != nil && !isNormalClose(final)
+	short := limit > 0 && got < limit
+	switch {
+	case abnormal && short:
+		return fmt.Errorf("stream ended after %d of %d messages: %w", got, limit, final)
+	case abnormal:
+		return fmt.Errorf("stream ended: %w", final)
+	case short:
+		return fmt.Errorf("stream ended after %d of %d messages", got, limit)
+	}
+	return nil
+}
+
+// isNormalClose reports whether err carries a normal-closure or going-away close status.
+func isNormalClose(err error) bool {
+	switch websocket.StatusCode(wsstat.CloseStatus(err)) {
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway:
+		return true
+	}
+	return false
 }
 
 // openSubscription opens a subscription to the target WebSocket server.
@@ -78,15 +104,8 @@ func (c *Client) runSubscriptionLoop(
 	messageIndex := 0
 	limit := c.count
 
-	// finish drains whatever is still buffered behind the subscription's close, then reports
-	// the summary. The core closes the update buffer before closing Done, so Done and Updates
-	// go ready together and this loop can observe Done with frames still queued; without the
-	// drain those frames are lost from both stdout and the --file capture.
 	finish := func() error {
-		var err error
-		messageIndex, err = c.drainSubscription(subscription, messageIndex, limit)
-		c.handleSubscriptionTick(wsClient, target)
-		return err
+		return c.finishSubscription(ctx, wsClient, subscription, target, messageIndex, limit)
 	}
 
 	for {
@@ -120,12 +139,33 @@ func (c *Client) runSubscriptionLoop(
 		case <-sender.c():
 			sender.send(wsClient)
 		case <-tickerC(ticker):
-			c.handleSubscriptionTick(wsClient, target)
+			c.handleSubscriptionTick(target, wsClient.ExtractResult())
 			if c.output == OutputText {
 				fmt.Println()
 			}
 		}
 	}
+}
+
+// finishSubscription drains whatever is still buffered behind the subscription's close, then
+// reports the summary. The core closes the update buffer before closing Done, so Done and
+// Updates go ready together and the loop can observe Done with frames still queued; without the
+// drain those frames are lost from both stdout and the --file capture. Unless the caller
+// interrupted the run, a stream that ended short or on an abnormal close is an error.
+func (c *Client) finishSubscription(
+	ctx context.Context,
+	wsClient *wsstat.WSStat,
+	subscription *wsstat.Subscription,
+	target *url.URL,
+	from, limit int,
+) error {
+	got, err := c.drainSubscription(subscription, from, limit)
+	result := wsClient.ExtractResult()
+	c.handleSubscriptionTick(target, result)
+	if err != nil || ctx.Err() != nil {
+		return err
+	}
+	return streamEndErr(limit, got, result.Subscriptions[subscription.ID].Error)
 }
 
 // drainSubscription emits the frames still sitting in the update buffer after the subscription
@@ -294,6 +334,9 @@ func (*Client) subscriptionSummaryJSON(
 //   - The configured message count is reached (if count > 0), or
 //   - The context is canceled (if count == 0 for unlimited), or
 //   - The server closes the connection
+//
+// Unless ctx was canceled, it returns an error when the stream ended before count frames
+// arrived (count > 0) or on an error other than a normal or going-away close.
 //
 // If summaryInterval is configured, periodic subscription summaries are printed.
 // Use context cancellation for graceful shutdown.

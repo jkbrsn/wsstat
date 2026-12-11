@@ -502,3 +502,23 @@ func TestSubscriptionPayload(t *testing.T) {
 		assert.Equal(t, []byte("text"), payload)
 	})
 }
+
+// TestStreamSubscriptionInterruptIsNotFailure pins that a canceled context ends the stream
+// without an error even when fewer than count frames arrived: the caller chose to stop.
+func TestStreamSubscriptionInterruptIsNotFailure(t *testing.T) {
+	server := newSubscriptionTestServer(t)
+	defer server.cleanup()
+
+	c := NewClient(WithTextMessages([]string{"start"}), WithCount(5), WithOutput(OutputRaw))
+	require.NoError(t, c.Validate())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	captureStdoutFrom(t, func() error {
+		errCh := make(chan error, 1)
+		go func() { errCh <- c.StreamSubscription(ctx, server.wsURL) }()
+		<-server.ready
+		cancel()
+		return <-errCh
+	})
+}

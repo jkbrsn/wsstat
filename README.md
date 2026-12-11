@@ -376,6 +376,13 @@ In `ping` mode exit 1 also covers total loss (zero pongs received), while partia
 loss with at least one pong still exits 0, so `wsstat ping -c N <url>` works as a
 liveness gate.
 
+In `stream` mode exit 1 also covers a stream that ends on its own short of its
+goal: the server closed or the connection dropped before `-c N` frames arrived, or
+the stream ended on anything other than a normal (1000) or going-away (1001)
+close. An unbounded stream (`-c 0`) that the server closes normally exits 0, and
+so does any run you stop with `Ctrl-C`, so `wsstat stream -c N <url>` works as a
+delivery gate.
+
 In `check` mode exit 3 signals that at least one check produced a `fail` verdict;
 warnings still exit 0, so `wsstat check <url>` works as a CI conformance gate. An
 unreachable endpoint or an interrupted run exits 1, never 0: an unanswered
