@@ -10,12 +10,13 @@ on:
         default: false
         type: boolean
 
+# Read-only by default; only the release job, which pushes the tag and publishes the
+# GitHub release, gets write.
 permissions:
-  contents: write
+  contents: read
 
 env:
   GO_VERSION: 1.27.5
-  GOLANGCI_LINT_VERSION: v2.16.0
 
 jobs:
   initialize:
@@ -84,86 +85,18 @@ jobs:
             echo "VERSION is newer than latest final: $OLD_FINAL_VERSION → $NEW_VERSION"
           fi
 
-  go-version-align:
-    name: Go version alignment
-    needs: [initialize]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: bash scripts/check-go-version.sh
-
-  test-race:
-    name: Test race
-    runs-on: ubuntu-24.04
-    needs: [version-bump-check, go-version-align]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Run race tests (1x -race -shuffle)
-        shell: bash
-        run: go test -mod=readonly ./... -count=1 -shuffle=on -race
-
-  test-flaky:
-    name: Test flaky
-    runs-on: ubuntu-24.04
-    needs: [version-bump-check, go-version-align]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Run flaky tests (16x -shuffle)
-        shell: bash
-        run: go test -mod=readonly ./... -count=16 -shuffle=on
-
-  golangci-lint:
-    runs-on: ubuntu-24.04
-    needs: [version-bump-check, go-version-align]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
-          args: -v
-
-  govulncheck:
-    name: Vulnerability scan
-    runs-on: ubuntu-24.04
-    needs: [version-bump-check, go-version-align]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-      - run: govulncheck ./...
+  # Same gates as CI (lint + Go version alignment, race/flaky tests, vuln scan), re-run
+  # against the release commit.
+  quality:
+    needs: [version-bump-check]
+    uses: ./.github/workflows/quality-gates.yml
 
   release:
     name: "Build, tag & release (${{ needs.initialize.outputs.version }})"
-    needs: [version-bump-check, initialize, go-version-align, test-race, test-flaky, golangci-lint, govulncheck]
+    needs: [version-bump-check, initialize, quality]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       tag:           ${{ steps.compute_tag.outputs.tag }}
       version:       ${{ steps.compute_tag.outputs.version }}
@@ -256,15 +189,31 @@ jobs:
 
           echo "Computed tag: $TAG (prerelease=$IS_PRE)"
 
-      - name: Build
+      - name: Build (all OS/arch pairs)
         shell: bash
-        run: make build VERSION_LABEL=${{ steps.compute_tag.outputs.version_label }}
+        env:
+          CGO_ENABLED: "0"
+        run: make build-all VERSION_LABEL=${{ steps.compute_tag.outputs.version_label }}
 
-      - name: Rename binary with tag
+      - name: Name binaries with tag and write checksums
         shell: bash
+        working-directory: ./bin
+        env:
+          TAG: ${{ steps.compute_tag.outputs.tag }}
         run: |
-          mv ./bin/wsstat ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}
-          ls -lh ./bin/
+          set -euo pipefail
+          # build-all emits wsstat-<os>-<arch>; release assets are wsstat-<tag>-<os>-<arch>.
+          for f in wsstat-*-*; do
+            pair=${f#wsstat-}
+            ext=""
+            [[ "$pair" == windows-* ]] && ext=".exe"
+            mv "$f" "wsstat-${TAG}-${pair}${ext}"
+          done
+          # Deprecated pre-multi-arch asset name (linux/amd64), kept for existing links.
+          cp "wsstat-${TAG}-linux-amd64" "wsstat-${TAG}"
+          sha256sum "wsstat-${TAG}"* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -lh
 
       - name: Reconcile release tag (local + remote)
         shell: bash
@@ -340,7 +289,7 @@ jobs:
       - name: Generate changelog (RC)
         id: git-cliff-rc
         if: ${{ steps.compute_tag.outputs.is_prerelease == 'true' }}
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           args: --current --tag ${{ steps.compute_tag.outputs.tag }} --no-exec
         env:
@@ -350,7 +299,7 @@ jobs:
       - name: Generate changelog (final release)
         id: git-cliff-final
         if: ${{ steps.compute_tag.outputs.is_prerelease == 'false' }}
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           # If no previous final tag, this produces an empty range; optionally
           # fall back to the root commit if you want *all* history instead.
@@ -360,24 +309,36 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name:         ${{ steps.compute_tag.outputs.tag }}
           name:             wsstat ${{ steps.compute_tag.outputs.tag }}
           body:             ${{ steps.compute_tag.outputs.is_prerelease == 'true'
                               && steps.git-cliff-rc.outputs.content
                               || steps.git-cliff-final.outputs.content }}
-          files:            ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}
+          files: |
+            ./bin/wsstat-${{ steps.compute_tag.outputs.tag }}*
+            ./bin/SHA256SUMS
           prerelease:       ${{ steps.compute_tag.outputs.is_prerelease }}
+          fail_on_unmatched_files: true
           overwrite_files:  true  # rerun resilience
           make_latest:      ${{ steps.compute_tag.outputs.is_prerelease == 'false' }}  # finals only
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
   snap:
-    name: "Build & publish snap to edge"
+    name: "Build & publish snap to edge (${{ matrix.arch }})"
     needs: [release]
-    runs-on: ubuntu-24.04
+    # Native build per platform in snap/snapcraft.yaml (build-on == build-for).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -387,10 +348,10 @@ jobs:
         shell: bash
         run: git checkout "${{ needs.release.outputs.tag }}"
 
-      - uses: snapcore/action-build@v1
+      - uses: snapcore/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
         id: build
 
-      - uses: snapcore/action-publish@v1
+      - uses: snapcore/action-publish@214b86e5ca036ead1668c79afb81e550e6c54d40 # v1.2.0
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         with:
@@ -400,7 +361,7 @@ jobs:
   summary:
     name: Release summary
     runs-on: ubuntu-24.04
-    needs: [initialize, version-bump-check, go-version-align, test-race, test-flaky, golangci-lint, govulncheck, release, snap]
+    needs: [initialize, version-bump-check, quality, release, snap]
     if: ${{ always() }}  # ensure this job runs even if dependencies failed
     steps:
       - name: Write release summary
@@ -411,13 +372,9 @@ jobs:
             echo "### Job Status"
             echo "- Initialize:        ${{ needs.initialize.result }}"
             echo "- Version bump:      ${{ needs['version-bump-check'].result }}"
-            echo "- Go version align:  ${{ needs['go-version-align'].result }}"
-            echo "- Tests (race):      ${{ needs['test-race'].result }}"
-            echo "- Tests (flaky):     ${{ needs['test-flaky'].result }}"
-            echo "- Lint:              ${{ needs.golangci-lint.result }}"
-            echo "- Vuln scan:         ${{ needs.govulncheck.result }}"
+            echo "- Quality gates:     ${{ needs.quality.result }}"
             echo "- Release:           ${{ needs.release.result }}"
-            echo "- Snap (edge):       ${{ needs.snap.result }}"
+            echo "- Snap (edge, all):  ${{ needs.snap.result }}"
             echo ""
             # Only print release details/links if the release job succeeded and produced outputs
             if [ "${{ needs.release.result }}" = "success" ] && [ -n "${{ needs.release.outputs.tag }}" ]; then

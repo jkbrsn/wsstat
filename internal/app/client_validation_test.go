@@ -45,11 +45,13 @@ func TestClientValidate(t *testing.T) {
 	t.Run("stream once with count 0 ok", func(t *testing.T) {
 		c := &Client{mode: ModeStream, once: true}
 		require.NoError(t, c.Validate())
+		assert.Equal(t, 1, c.Count())
 	})
 
 	t.Run("stream once with count 1 ok", func(t *testing.T) {
 		c := &Client{mode: ModeStream, once: true, count: 1}
 		require.NoError(t, c.Validate())
+		assert.Equal(t, 1, c.Count())
 	})
 
 	t.Run("stream once forbids count > 1", func(t *testing.T) {
@@ -66,6 +68,18 @@ func TestClientValidate(t *testing.T) {
 		c := &Client{output: "json"}
 		require.NoError(t, c.Validate())
 		assert.Equal(t, OutputJSON, c.Output())
+	})
+
+	t.Run("text output normalizes", func(t *testing.T) {
+		c := &Client{output: "TEXT"}
+		require.NoError(t, c.Validate())
+		assert.Equal(t, OutputText, c.Output())
+	})
+
+	t.Run("raw output allowed", func(t *testing.T) {
+		c := &Client{output: "raw"}
+		require.NoError(t, c.Validate())
+		assert.Equal(t, OutputRaw, c.Output())
 	})
 
 	t.Run("invalid body", func(t *testing.T) {
@@ -108,6 +122,13 @@ func TestClientValidate(t *testing.T) {
 		c := &Client{colorMode: "purple"}
 		assert.Error(t, c.Validate())
 	})
+
+	for _, mode := range []string{"always", "never"} {
+		t.Run("color "+mode+" allowed", func(t *testing.T) {
+			c := &Client{colorMode: mode}
+			require.NoError(t, c.Validate())
+		})
+	}
 }
 
 // TestValidatePing exercises the ModePing branch: the interval default/floor and the rejection
@@ -158,105 +179,6 @@ func TestValidatePing(t *testing.T) {
 		})
 	}
 }
-
-//revive:disable:function-length comprehensive table-driven test
-func TestValidateComplexCombinations(t *testing.T) {
-	tests := []struct {
-		name    string
-		client  Client
-		wantErr bool
-		errMsg  string
-	}{
-		{
-			name:   "stream once with count 1",
-			client: Client{mode: ModeStream, once: true, count: 1},
-		},
-		{
-			name:    "stream once with count 2 fails",
-			client:  Client{mode: ModeStream, once: true, count: 2},
-			wantErr: true,
-			errMsg:  "--once",
-		},
-		{
-			name:    "text and rpc method both set",
-			client:  Client{textMessages: []string{"hi"}, rpcMethod: "test"},
-			wantErr: true,
-			errMsg:  "mutually exclusive",
-		},
-		{
-			name:   "valid json output with quiet",
-			client: Client{output: "json", quiet: true},
-		},
-		{
-			name:   "text output normalizes",
-			client: Client{output: "TEXT"},
-		},
-		{
-			name:   "raw output is valid",
-			client: Client{output: "raw"},
-		},
-		{
-			name:   "compact body is valid",
-			client: Client{body: "compact"},
-		},
-		{
-			name:   "color always is valid",
-			client: Client{colorMode: "always"},
-		},
-		{
-			name:   "color never is valid",
-			client: Client{colorMode: "never"},
-		},
-		{
-			name:   "empty output defaults to text",
-			client: Client{output: ""},
-		},
-		{
-			name:   "empty body defaults to auto",
-			client: Client{body: ""},
-		},
-		{
-			name:   "empty color defaults to auto",
-			client: Client{colorMode: ""},
-		},
-		{
-			name:   "zero buffer is valid",
-			client: Client{buffer: 0},
-		},
-		{
-			name:   "positive buffer is valid",
-			client: Client{buffer: 100},
-		},
-		{
-			name:   "stream with count 0 is valid",
-			client: Client{mode: ModeStream, count: 0},
-		},
-		{
-			name:   "measure with count 0 coerces to 1",
-			client: Client{count: 0},
-		},
-		{
-			name:   "verbosity levels are unrestricted",
-			client: Client{verbosityLevel: 10},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.client.Validate()
-			if tt.wantErr {
-				require.Error(t, err)
-				if tt.errMsg != "" {
-					assert.Contains(t, err.Error(), tt.errMsg)
-				}
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
-//revive:enable:function-length
 
 func TestValidateDefaults(t *testing.T) {
 	t.Run("count defaults to 1 in measure mode", func(t *testing.T) {

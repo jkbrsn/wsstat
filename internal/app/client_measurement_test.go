@@ -41,8 +41,8 @@ func TestMeasureText(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("single text message", func(t *testing.T) {
-		client := NewClient(WithTextMessage("hello"), WithCount(1))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		client := NewClient(WithTextMessages([]string{"hello"}), WithCount(1))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measureText(ctx, wsURL, nil)
@@ -54,8 +54,8 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("multiple text messages", func(t *testing.T) {
-		client := NewClient(WithTextMessage("test"), WithCount(3))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		client := NewClient(WithTextMessages([]string{"test"}), WithCount(3))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measureText(ctx, wsURL, nil)
@@ -65,8 +65,8 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("no messages leaves Response nil", func(t *testing.T) {
-		client := NewClient(WithTextMessage("hello"), WithCount(0))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		client := NewClient(WithTextMessages([]string{"hello"}), WithCount(0))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measureText(ctx, wsURL, nil)
@@ -77,8 +77,8 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("context cancellation", func(t *testing.T) {
-		client := NewClient(WithTextMessage("test"), WithCount(1))
-		ctx, cancel := context.WithCancel(context.Background())
+		client := NewClient(WithTextMessages([]string{"test"}), WithCount(1))
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel() // Cancel immediately
 
 		_, err := client.measureText(ctx, wsURL, nil)
@@ -118,7 +118,7 @@ func TestMeasureJSON(t *testing.T) {
 
 	t.Run("single JSON-RPC message", func(t *testing.T) {
 		client := NewClient(WithRPCMethod("test_method"), WithCount(1))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measureJSON(ctx, wsURL, nil)
@@ -135,7 +135,7 @@ func TestMeasureJSON(t *testing.T) {
 
 	t.Run("multiple JSON-RPC messages", func(t *testing.T) {
 		client := NewClient(WithRPCMethod("test_method"), WithCount(5))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measureJSON(ctx, wsURL, nil)
@@ -169,7 +169,7 @@ func TestMeasurePing(t *testing.T) {
 
 	t.Run("single ping", func(t *testing.T) {
 		client := NewClient(WithCount(1))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measurePing(ctx, wsURL, nil)
@@ -182,7 +182,7 @@ func TestMeasurePing(t *testing.T) {
 
 	t.Run("multiple pings", func(t *testing.T) {
 		client := NewClient(WithCount(3))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		result, err := client.measurePing(ctx, wsURL, nil)

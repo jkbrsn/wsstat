@@ -78,6 +78,11 @@ var (
 		"wsstat: a connection supports only one subscription")
 )
 
+// errDuplicateSubscriptionID is returned by Subscribe when SubscriptionOptions.ID matches a
+// live subscription. Unexported while ErrSubscriptionConflict keeps external callers to one
+// live subscription, which makes it unreachable for them.
+var errDuplicateSubscriptionID = errors.New("wsstat: subscription ID already in use")
+
 // documentedDefaultHeaders lists the known headers the WebSocket library sets by default.
 var documentedDefaultHeaders = map[string][]string{
 	"Upgrade":               {"websocket"}, // Constant value
@@ -127,8 +132,12 @@ type WSStat struct {
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 	closed    atomic.Bool // set once Close begins; distinguishes closed from never-dialed
-	dialed    atomic.Bool // set once DialContext starts the pumps; the instance is single-use
-	wgPumps   sync.WaitGroup
+	// callerClosed is set only by the exported Close (and CloseWith), not by the pumps'
+	// self-teardown, so a subscription ended by the caller can report a nil Error while one
+	// ended by a connection failure keeps it.
+	callerClosed atomic.Bool
+	dialed       atomic.Bool // set once DialContext starts the pumps; the instance is single-use
+	wgPumps      sync.WaitGroup
 
 	// instance configuration
 	timeout        time.Duration
@@ -159,6 +168,10 @@ type WSStat struct {
 	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
 	// recordCloseEcho must not fabricate an echo from it.
 	closeEchoLost atomic.Bool
+	// pumpErr is the error that made a pump give up on the connection, first write wins. It is
+	// what subscriptions report when the resulting teardown ends them; nil when the connection
+	// ended by cancellation (Close, or the dial context).
+	pumpErr atomic.Pointer[error]
 }
 
 // New creates and returns a new WSStat instance. To adjust channel buffer size or timeouts,
@@ -175,6 +188,12 @@ func New(opts ...Option) *WSStat {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	// A non-positive timeout would fail every bounded read and write at once, and a negative
+	// buffer size would panic in make.
+	if cfg.timeout <= 0 {
+		cfg.timeout = defaultTimeout
+	}
+	cfg.bufferSize = max(cfg.bufferSize, 0)
 	// Resolve the read limit: 0 (unset) uses the default; negative disables the limit.
 	if cfg.readLimit == 0 {
 		cfg.readLimit = defaultReadLimit
@@ -240,6 +259,7 @@ type wsWrite struct {
 type wsTimings struct {
 	dialStart        time.Time   // Time when the dialing process started
 	dnsLookupDone    time.Time   // Time when the DNS lookup is done
+	tcpStart         time.Time   // Time when the winning TCP connect attempt started
 	tcpConnected     time.Time   // Time when the TCP connection is established
 	tlsHandshakeDone time.Time   // Time when the TLS handshake is completed
 	wsHandshakeDone  time.Time   // Time when the WS handshake is completed
@@ -253,16 +273,19 @@ type wsTimings struct {
 // calculateResultLocked calculates the durations of each phase of the WebSocket connection
 // based on the current state of the WSStat timings. The caller must hold ws.resultMu.
 // Note: if there haven't been as many message reads as writes, MessageRTT will be 0.
+// MessageCount then still reports min(writes, reads) completed round trips.
 func (ws *WSStat) calculateResultLocked() {
-	// Calculate durations per phase
-	ws.result.DNSLookup = ws.timings.dnsLookupDone.Sub(ws.timings.dialStart)
-	ws.result.TCPConnection = ws.timings.tcpConnected.Sub(ws.timings.dnsLookupDone)
-	if ws.timings.tlsHandshakeDone.IsZero() {
+	// Calculate durations per phase. span reports 0 for a phase that never started or
+	// finished (before a dial, or after one that failed part-way).
+	t := ws.timings
+	ws.result.DNSLookup = span(t.dialStart, t.dnsLookupDone)
+	ws.result.TCPConnection = span(t.tcpStart, t.tcpConnected)
+	if t.tlsHandshakeDone.IsZero() {
 		ws.result.TLSHandshake = 0
-		ws.result.WSHandshake = ws.timings.wsHandshakeDone.Sub(ws.timings.tcpConnected)
+		ws.result.WSHandshake = span(t.tcpConnected, t.wsHandshakeDone)
 	} else {
-		ws.result.TLSHandshake = ws.timings.tlsHandshakeDone.Sub(ws.timings.tcpConnected)
-		ws.result.WSHandshake = ws.timings.wsHandshakeDone.Sub(ws.timings.tlsHandshakeDone)
+		ws.result.TLSHandshake = span(t.tcpConnected, t.tlsHandshakeDone)
+		ws.result.WSHandshake = span(t.tlsHandshakeDone, t.wsHandshakeDone)
 	}
 
 	// Note on MessageRTT calculations:
@@ -270,16 +293,22 @@ func (ws *WSStat) calculateResultLocked() {
 	// with the same index, we calculate only the mean round-trip time for all messages. As the
 	// mean is calculated over all of the measurements, the result will be the same even if the
 	// reads and writes are not in the same order as addition is commutative and associative.
-	ws.timings.mu.Lock()
-	numReads := len(ws.timings.messageReads)
-	numWrites := len(ws.timings.messageWrites)
-	if numReads < 1 && numWrites < 1 || numReads != numWrites {
+	t.mu.Lock()
+	numReads := len(t.messageReads)
+	numWrites := len(t.messageWrites)
+	if numReads != numWrites {
+		// Unequal ledgers (an unsolicited read, an unanswered write, or writes still in
+		// flight) leave no safe way to pair them, so report no RTT but keep the count of
+		// round trips that did complete.
+		ws.result.MessageRTT = 0
+		ws.result.MessageCount = min(numReads, numWrites)
+	} else if numReads == 0 {
 		ws.result.MessageRTT = 0
 		ws.result.MessageCount = 0
 	} else {
 		var meanMessageRTT time.Duration
-		for i, readTime := range ws.timings.messageReads {
-			writeTime := ws.timings.messageWrites[i]
+		for i, readTime := range t.messageReads {
+			writeTime := t.messageWrites[i]
 			meanMessageRTT += readTime.Sub(writeTime)
 		}
 		ws.result.MessageRTT = meanMessageRTT / time.Duration(numReads)
@@ -287,20 +316,16 @@ func (ws *WSStat) calculateResultLocked() {
 	}
 
 	// Calculate cumulative durations
-	ws.result.DNSLookupDone = ws.timings.dnsLookupDone.Sub(ws.timings.dialStart)
-	ws.result.TCPConnected = ws.timings.tcpConnected.Sub(ws.timings.dialStart)
-	if ws.timings.tlsHandshakeDone.IsZero() {
-		ws.result.TLSHandshakeDone = 0
-	} else {
-		ws.result.TLSHandshakeDone = ws.timings.tlsHandshakeDone.Sub(ws.timings.dialStart)
-	}
-	ws.result.WSHandshakeDone = ws.timings.wsHandshakeDone.Sub(ws.timings.dialStart)
+	ws.result.DNSLookupDone = span(t.dialStart, t.dnsLookupDone)
+	ws.result.TCPConnected = span(t.dialStart, t.tcpConnected)
+	ws.result.TLSHandshakeDone = span(t.dialStart, t.tlsHandshakeDone)
+	ws.result.WSHandshakeDone = span(t.dialStart, t.wsHandshakeDone)
 	if numReads < 1 {
 		ws.result.FirstMessageResponse = 0
 	} else {
-		ws.result.FirstMessageResponse = ws.timings.messageReads[0].Sub(ws.timings.dialStart)
+		ws.result.FirstMessageResponse = span(t.dialStart, t.messageReads[0])
 	}
-	ws.timings.mu.Unlock()
+	t.mu.Unlock()
 
 	subscriptionStats, firstEvent, lastEvent := ws.snapshotSubscriptionStats()
 	if subscriptionStats == nil {
@@ -321,18 +346,29 @@ func (ws *WSStat) calculateResultLocked() {
 	ws.result.InvalidUTF8Frames = int(ws.invalidUTF8.Load())
 
 	// If the WSStat is not yet closed, set the total time to the current time
-	if ws.timings.closeDone.IsZero() {
-		ws.result.TotalTime = time.Since(ws.timings.dialStart)
-	} else {
-		ws.result.TotalTime = ws.timings.closeDone.Sub(ws.timings.dialStart)
+	switch {
+	case t.dialStart.IsZero():
+		ws.result.TotalTime = 0
+	case t.closeDone.IsZero():
+		ws.result.TotalTime = time.Since(t.dialStart)
+	default:
+		ws.result.TotalTime = t.closeDone.Sub(t.dialStart)
 	}
+}
+
+// span returns end - start, or 0 when either stamp is unset.
+func span(start, end time.Time) time.Duration {
+	if start.IsZero() || end.IsZero() {
+		return 0
+	}
+	return end.Sub(start)
 }
 
 // readPump reads messages from the WebSocket connection and sends them to the read channel.
 func (ws *WSStat) readPump() {
 	defer func() {
 		ws.wgPumps.Done()
-		ws.Close()
+		ws.teardown()
 	}()
 
 	for {
@@ -386,7 +422,16 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	ws.dispatchIncoming(read)
+	if errors.Is(ws.ctx.Err(), context.Canceled) {
+		// The read was aborted by cancellation, not by the peer: the caller canceled the dial
+		// context or called Close, or a teardown after another pump's failure canceled it.
+		// The aborted read is not a subscription error; end subscriptions with the failure
+		// that caused the teardown, if any.
+		ws.finalizeSubscriptions(ws.terminalErr())
+	} else {
+		ws.recordPumpErr(read.err)
+		ws.dispatchIncoming(read)
+	}
 	select {
 	case ws.readChan <- read:
 	case <-ws.ctx.Done():
@@ -492,7 +537,7 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 func (ws *WSStat) writePump() {
 	defer func() {
 		ws.wgPumps.Done()
-		ws.Close()
+		ws.teardown()
 	}()
 
 	for {
@@ -524,6 +569,7 @@ func (ws *WSStat) writePump() {
 			cancel()
 			if err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
+				ws.recordPumpErr(err)
 				return
 			}
 		}
@@ -694,14 +740,7 @@ func (ws *WSStat) WriteMessageJSON(v any) {
 		ws.log.Debug().Err(err).Msg("Failed to encode JSON")
 		return
 	}
-
-	t := time.Now()
-	if !ws.enqueueWrite(TextMessage, b) {
-		return
-	}
-	ws.timings.mu.Lock()
-	ws.timings.messageWrites = append(ws.timings.messageWrites, t)
-	ws.timings.mu.Unlock()
+	ws.WriteMessage(TextMessage, b)
 }
 
 // WriteMessageFragmented sends data as a single text or binary message split across
@@ -872,24 +911,7 @@ func decodeRead(_ int, data []byte, readErr error) (any, error) {
 // ReadMessageJSON reads a message from the WebSocket connection and measures the round-trip time.
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessageJSON() (any, error) {
-	// Drain a buffered read/error first; see ReadMessage for why the closed check comes after.
-	select {
-	case msg := <-ws.readChan:
-		return decodeRead(ws.handleRead(msg))
-	default:
-	}
-	if ws.closed.Load() {
-		return nil, ErrClosed
-	}
-	if ws.conn.Load() == nil {
-		return nil, ErrConnectionNotEstablished
-	}
-	select {
-	case <-ws.ctx.Done():
-		return nil, ws.ctx.Err()
-	case msg := <-ws.readChan:
-		return decodeRead(ws.handleRead(msg))
-	}
+	return decodeRead(ws.ReadMessage())
 }
 
 // ExtractResult calculate the current results and returns a copy of the Result object.
@@ -1003,9 +1025,41 @@ func (ws *WSStat) CloseWith(code int, reason string) error {
 	return nil
 }
 
-// Close closes the WebSocket connection and cleans up the WSStat instance.
+// recordPumpErr records the error that made a pump give up on the connection; the first one wins.
+func (ws *WSStat) recordPumpErr(err error) {
+	ws.pumpErr.CompareAndSwap(nil, &err)
+}
+
+// terminalErr is the error subscriptions report when a teardown ends them: the pump failure that
+// caused it, else the connection context's deadline error, else nil for a cancellation.
+func (ws *WSStat) terminalErr() error {
+	if p := ws.pumpErr.Load(); p != nil {
+		return *p
+	}
+	if err := ws.ctx.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// finalizeSubscriptions ends every active subscription with finalErr.
+func (ws *WSStat) finalizeSubscriptions(finalErr error) {
+	for _, state := range ws.activeSubscriptions() {
+		ws.finalizeSubscription(state, finalErr)
+	}
+}
+
+// Close closes the WebSocket connection and cleans up the WSStat instance. Subscriptions it
+// ends report a nil SubscriptionStats.Error.
 // Sets result times: CloseDone
 func (ws *WSStat) Close() {
+	ws.callerClosed.Store(true)
+	ws.teardown()
+}
+
+// teardown runs the shutdown sequence once. The pumps call it directly when the connection
+// fails, so their subscriptions keep the error that ended them.
+func (ws *WSStat) teardown() {
 	ws.closeOnce.Do(func() {
 		ws.closed.Store(true)
 		// Graceful close FIRST, while the read pump is still alive so the server's Close
@@ -1026,9 +1080,7 @@ func (ws *WSStat) Close() {
 		// Now stop the pumps and finalize subscriptions.
 		ws.cancel()
 
-		for _, state := range ws.activeSubscriptions() {
-			ws.finalizeSubscription(state, context.Canceled)
-		}
+		ws.finalizeSubscriptions(ws.terminalErr())
 
 		ws.resultMu.Lock()
 		ws.calculateResultLocked()
@@ -1237,15 +1289,42 @@ func dialWithAddresses(
 	wrap func(net.Conn) (net.Conn, error),
 	capture func(net.Conn),
 ) (net.Conn, error) {
+	// The addresses are tried in order, so one budget covers them all: each attempt gets an
+	// even share of what remains, the way net.Dialer splits its own deadline. A blackholed
+	// first address (say, unreachable IPv6 sorted first) then cannot starve the rest. The
+	// budget runs from the start of the request, as the http.Client timeout that ends the
+	// handshake does: net/http detaches the dial context from the request, so ctx carries
+	// no deadline on that path. A direct caller's ctx deadline still clamps it.
+	begin := timings.dialStart
+	if begin.IsZero() {
+		begin = time.Now()
+	}
+	deadline := begin.Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+
 	var dialErr error
-	for _, ip := range target.addrs {
-		dialer := &net.Dialer{Timeout: timeout}
-		netConn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip, target.port))
+	for i, ip := range target.addrs {
+		start := time.Now()
+		attemptDeadline, ok := partialDeadline(start, deadline, len(target.addrs)-i)
+		if !ok {
+			// Budget spent: report the last attempt's failure, or a dial timeout (so
+			// errors.Is(err, context.DeadlineExceeded) holds) if none ran.
+			if dialErr == nil {
+				dialErr = &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
+			}
+			break
+		}
+		attemptCtx, cancel := context.WithDeadline(ctx, attemptDeadline)
+		netConn, err := dialContext(attemptCtx, network, net.JoinHostPort(ip, target.port))
+		cancel()
 		if err != nil {
 			dialErr = err
 			continue
 		}
 
+		timings.tcpStart = start
 		timings.tcpConnected = time.Now()
 		// Record the actually-connected address. Overwritten per attempt so the value
 		// reflects the IP whose connection is ultimately returned.
@@ -1276,6 +1355,31 @@ func dialWithAddresses(
 	}
 
 	return nil, fmt.Errorf("no addresses found for %s", target.host)
+}
+
+// minDialAttempt is the shortest share of the dial budget an attempt is given while more
+// addresses remain; below it, an attempt gets everything that is left.
+const minDialAttempt = 2 * time.Second
+
+// dialContext dials one address; a variable so tests can simulate an unreachable peer.
+var dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
+// partialDeadline returns the deadline for one dial attempt, given the overall deadline
+// and the number of addresses (including this one) still to try. It reports false once the
+// overall deadline has passed.
+func partialDeadline(now, deadline time.Time, addrsLeft int) (time.Time, bool) {
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		return time.Time{}, false
+	}
+	share := remaining / time.Duration(addrsLeft)
+	if share < minDialAttempt {
+		share = min(minDialAttempt, remaining)
+	}
+	return now.Add(share), true
 }
 
 // durationSinceDial returns the duration since the dial started.
@@ -1311,13 +1415,15 @@ type options struct {
 	discardReads bool
 }
 
-// WithBufferSize sets the buffer size for read/write/pong channels.
+// WithBufferSize sets the buffer size for the read and write channels. A negative value is
+// treated as 0 (unbuffered).
 func WithBufferSize(n int) Option { return func(o *options) { o.bufferSize = n } }
 
 // WithLogger sets the logger for the WSStat instance.
 func WithLogger(logger zerolog.Logger) Option { return func(o *options) { o.logger = logger } }
 
-// WithTimeout sets the timeout used for dialing and read deadlines.
+// WithTimeout sets the timeout used for dialing and read deadlines. Zero or negative keeps
+// the default (5s).
 func WithTimeout(d time.Duration) Option { return func(o *options) { o.timeout = d } }
 
 // WithUnboundedReads drops the read pump's per-read timeout so an idle connection is not torn

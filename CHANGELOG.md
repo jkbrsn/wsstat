@@ -7,9 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text when non-zero, `dropped` per subscription in JSON).
+- `stream -o json` emits per-frame subscription errors as `subscription_error` records on stdout instead of plain text on stderr, so the NDJSON stream is a complete record of the run. A normal or going-away close is no longer reported as a subscription error in any output mode; the summary still records it.
+- `-v`/`-vv` and JSON output (`target.tls.curve`, `target.tls.hello_retry_request`) report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest; `%+v` on a `Result` prints both.
+- Releases publish static binaries for Linux (386, amd64, arm64), macOS (amd64, arm64) and Windows (386, amd64, arm64), named `wsstat-<tag>-<os>-<arch>`, plus a `SHA256SUMS` file; previously only a Linux/amd64 binary without checksums was published.
+- The snap is published for arm64 as well as amd64.
+- (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
+
 ### Changed
 
+- `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or ends an unbounded run on anything other than a normal or going-away close; it used to exit 0. A run that received its `-c N` frames, or an unbounded stream closed normally, still exits 0.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
+- (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
+- (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
+- (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
+
+### Deprecated
+
+- The `wsstat-<tag>` release asset (Linux/amd64) is still published but deprecated in favor of `wsstat-<tag>-linux-amd64`, and will be dropped in a future release.
+
+### Fixed
+
+- When a host resolves to several addresses, the dial timeout is now shared across them instead of each attempt getting the full timeout, so an unreachable first address no longer consumes the whole budget before a working one is tried. The `tcp` timing (`tcp_connection` in JSON, `Result.TCPConnection` in the library) now times only the attempt that connected; the cumulative `TCPConnected` still includes the failed ones.
+- `stream -o json` exits 1 when writing a subscription summary fails, instead of exiting 0 with a truncated stream.
+- Text output exits 1 when writing to stdout fails (for example a full disk), as JSON and raw output already did, instead of exiting 0 with truncated output.
+- `stream --once -q` no longer prints a blank line before the event.
+- `stream -q --summary-interval` no longer prints a blank line at each interval.
+- (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
+- (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
+- (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
+- (lib) `ExtractResult` before a dial, or after a failed one, reports 0 for every phase that did not start or finish instead of negative durations and a `TotalTime` of about 56 years.
+- (lib) `Subscription.Cancel` now always reports a nil `SubscriptionStats.Error`; a frame arriving while the cancel took effect could make it report `context canceled`.
+- (lib) Canceling the context passed to `DialContext` ends live subscriptions with a nil `SubscriptionStats.Error`, like `Cancel`, and no longer delivers the aborted read as an error message on `Updates`.
+- (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling. A connection failure or server-initiated close still reports its error.
+- (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
 
 ### Security
 

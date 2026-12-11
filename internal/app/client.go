@@ -1,45 +1,29 @@
-// Package app provides a high-level client for measuring WebSocket latency and streaming
-// subscription events. It builds on the wsstat package with configuration management,
-// output formatting (terminal and JSON), and subscription handling.
+// Package app provides the high-level client behind the wsstat CLI. It builds on the wsstat
+// package with configuration management, output formatting (text, JSON, and raw), and the four
+// run modes: measure (MeasureLatency), stream (StreamSubscription), ping (RunPing), and check
+// (RunCheck).
 //
-// # Basic Usage
-//
-// Create a client with functional options and measure latency:
+// Create a client with functional options, validate it, then run a mode:
 //
 //	client := app.NewClient(
-//	    app.WithTextMessage("ping"),
+//	    app.WithTextMessages([]string{"ping"}),
 //	    app.WithCount(5),
 //	)
 //	if err := client.Validate(); err != nil {
 //	    log.Fatal(err)
 //	}
-//	ctx := context.Background()
 //	result, err := client.MeasureLatency(ctx, targetURL)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
 //	client.PrintTimingResults(targetURL, result)
-//
-// # Subscription Mode
-//
-// Stream events from a WebSocket server:
-//
-//	client := app.NewClient(
-//	    app.WithMode(app.ModeStream),
-//	    app.WithCount(10),
-//	    app.WithTextMessage("subscribe"),
-//	)
-//	ctx, cancel := context.WithCancel(context.Background())
-//	defer cancel()
-//	if err := client.StreamSubscription(ctx, targetURL); err != nil {
-//	    log.Fatal(err)
-//	}
 package app
 
 import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -107,6 +91,11 @@ type Client struct {
 	// Diagnostics
 	debug  bool      // emit core debug logs, independent of -v/-vv output verbosity
 	debugW io.Writer // destination for debug logs; nil uses os.Stderr
+
+	// Writers
+	stdout io.Writer  // destination for run output; nil uses os.Stdout
+	stderr io.Writer  // destination for diagnostics; nil uses os.Stderr
+	ow     *errWriter // stdout wrapper recording the first write error; built on first use
 }
 
 // Option configures a Client.
@@ -153,17 +142,6 @@ func WithRPCMethod(method string) Option {
 // 1.0 / version-less replies.
 func WithRPCVersion(version string) Option {
 	return func(c *Client) { c.rpcVersion = version }
-}
-
-// WithTextMessage configures a single text message to send. An empty message means none.
-func WithTextMessage(msg string) Option {
-	return func(c *Client) {
-		if msg == "" {
-			c.textMessages = nil
-			return
-		}
-		c.textMessages = []string{msg}
-	}
 }
 
 // WithTextMessages configures the text messages to send. Stream mode sends each message in
@@ -221,7 +199,7 @@ func WithMode(mode Mode) Option {
 	return func(c *Client) { c.mode = mode }
 }
 
-// WithStreamOnce makes stream mode exit after the first event.
+// WithStreamOnce makes stream mode exit after the first event; Validate sets the count to 1.
 func WithStreamOnce(once bool) Option {
 	return func(c *Client) { c.once = once }
 }
@@ -292,6 +270,70 @@ func WithDebugWriter(w io.Writer) Option {
 	return func(c *Client) { c.debugW = w }
 }
 
+// WithStdout sets the destination for run output (default os.Stdout). Color and --clip
+// detect a terminal only when w is a file.
+func WithStdout(w io.Writer) Option {
+	return func(c *Client) { c.stdout = w }
+}
+
+// WithStderr sets the destination for diagnostics such as per-frame subscription errors
+// (default os.Stderr). Diagnostics are best effort: a failed write does not fail the run.
+func WithStderr(w io.Writer) Option {
+	return func(c *Client) { c.stderr = w }
+}
+
+// stdoutW returns the configured output writer, defaulting to os.Stdout.
+func (c *Client) stdoutW() io.Writer {
+	if c.stdout == nil {
+		return os.Stdout
+	}
+	return c.stdout
+}
+
+// out returns the writer every output routine prints to. It records the first write error
+// and drops later writes, so print routines write unchecked and report via writeErr. The
+// error is sticky for the Client's lifetime: once a write fails, every later print routine
+// returns it. The CLI runs one mode per Client, so this ends the run.
+func (c *Client) out() io.Writer {
+	if c.ow == nil {
+		c.ow = &errWriter{w: c.stdoutW()}
+	}
+	return c.ow
+}
+
+// writeErr returns the first output write error, or nil. Every print routine returns it, so a
+// failed write (for example to a full disk) fails the run under every output mode.
+func (c *Client) writeErr() error {
+	if c.ow == nil || c.ow.err == nil {
+		return nil
+	}
+	return fmt.Errorf("failed to write output: %w", c.ow.err)
+}
+
+// errWriter wraps a writer and records its first error. Once a write fails, every later write
+// is dropped and returns that error.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	e.err = err
+	return n, err
+}
+
+// errOut returns the diagnostics writer, defaulting to os.Stderr.
+func (c *Client) errOut() io.Writer {
+	if c.stderr == nil {
+		return os.Stderr
+	}
+	return c.stderr
+}
+
 // Count returns the configured interaction count.
 func (c *Client) Count() int { return c.count }
 
@@ -313,17 +355,8 @@ func (c *Client) Body() Body { return c.body }
 // Once reports whether stream mode exits after the first event.
 func (c *Client) Once() bool { return c.once }
 
-// ColorMode returns the configured color mode.
-func (c *Client) ColorMode() string { return c.colorMode }
-
-// VerbosityLevel returns the configured verbosity level.
-func (c *Client) VerbosityLevel() int { return c.verbosityLevel }
-
 // Quiet returns whether quiet mode is enabled.
 func (c *Client) Quiet() bool { return c.quiet }
-
-// RPCMethod returns the configured RPC method.
-func (c *Client) RPCMethod() string { return c.rpcMethod }
 
 // TextMessages returns the configured text messages.
 func (c *Client) TextMessages() []string { return c.textMessages }
@@ -439,7 +472,8 @@ func (c *Client) MeasureLatency(
 //   - Ensures buffer and summaryInterval are non-negative
 //
 // Mode-specific count bounds are validated by the caller (cmd) before construction;
-// this method only applies the measure-mode default (count=1 when unset).
+// this method only applies the measure-mode default (count=1 when unset) and the stream
+// --once count of 1.
 func (c *Client) Validate() error {
 	if c.count < 0 {
 		return errors.New("count must be zero or greater")
@@ -490,9 +524,13 @@ func (c *Client) Validate() error {
 	}
 
 	if c.mode == ModeStream {
-		if c.once && c.count > 1 {
+		if !c.once {
+			return nil
+		}
+		if c.count > 1 {
 			return errors.New("count must be 0 or 1 when --once is set")
 		}
+		c.count = 1
 		return nil
 	}
 
@@ -502,9 +540,6 @@ func (c *Client) Validate() error {
 
 	if c.count == 0 {
 		c.count = 1
-	}
-	if c.count < 1 {
-		return errors.New("count must be greater than 0")
 	}
 	return nil
 }

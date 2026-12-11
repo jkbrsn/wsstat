@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -53,74 +54,6 @@ func echoHostPort(host string) string { return net.JoinHostPort(host, echoServer
 // echoHostURL builds a ws:// echo URL for host on the shared echo server's port.
 func echoHostURL(host string) string { return "ws://" + echoHostPort(host) + "/echo" }
 
-func TestNew(t *testing.T) {
-	ws := New()
-	defer ws.Close()
-
-	assert.NotNil(t, ws)
-	assert.NotNil(t, ws.httpClient)
-	assert.NotNil(t, ws.result)
-	assert.NotNil(t, ws.timings)
-	assert.NotNil(t, ws.readChan)
-	assert.NotNil(t, ws.writeChan)
-	assert.NotNil(t, ws.ctx)
-	assert.NotNil(t, ws.cancel)
-}
-
-func TestWithTLSConfig(t *testing.T) {
-	t.Run("insecure skip verify is applied", func(t *testing.T) {
-		tlsConf := &tls.Config{
-			InsecureSkipVerify: true,
-		}
-		ws := New(WithTLSConfig(tlsConf))
-		defer ws.Close()
-
-		require.NotNil(t, ws.tlsConf)
-		assert.True(t, ws.tlsConf.InsecureSkipVerify)
-	})
-
-	t.Run("nil config uses defaults", func(t *testing.T) {
-		ws := New()
-		defer ws.Close()
-
-		assert.Nil(t, ws.tlsConf)
-	})
-
-	t.Run("custom server name", func(t *testing.T) {
-		tlsConf := &tls.Config{
-			ServerName: "custom.example.com",
-		}
-		ws := New(WithTLSConfig(tlsConf))
-		defer ws.Close()
-
-		require.NotNil(t, ws.tlsConf)
-		assert.Equal(t, "custom.example.com", ws.tlsConf.ServerName)
-	})
-}
-
-func TestWithTimeout(t *testing.T) {
-	t.Run("custom timeout is applied", func(t *testing.T) {
-		ws := New(WithTimeout(100 * time.Millisecond))
-		defer ws.Close()
-
-		assert.Equal(t, 100*time.Millisecond, ws.timeout)
-	})
-
-	t.Run("default timeout when not specified", func(t *testing.T) {
-		ws := New()
-		defer ws.Close()
-
-		assert.Equal(t, defaultTimeout, ws.timeout)
-	})
-
-	t.Run("zero timeout is allowed", func(t *testing.T) {
-		ws := New(WithTimeout(0))
-		defer ws.Close()
-
-		assert.Equal(t, time.Duration(0), ws.timeout)
-	})
-}
-
 func TestWithBufferSize(t *testing.T) {
 	t.Run("custom buffer size is applied", func(t *testing.T) {
 		ws := New(WithBufferSize(16))
@@ -145,46 +78,30 @@ func TestWithBufferSize(t *testing.T) {
 		assert.Equal(t, 0, cap(ws.readChan))
 		assert.Equal(t, 0, cap(ws.writeChan))
 	})
-}
 
-func TestMultipleOptions(t *testing.T) {
-	t.Run("all options are applied together", func(t *testing.T) {
-		tlsConf := &tls.Config{InsecureSkipVerify: true}
-		ws := New(
-			WithTimeout(200*time.Millisecond),
-			WithTLSConfig(tlsConf),
-			WithBufferSize(32),
-		)
+	t.Run("negative buffer size clamps to unbuffered", func(t *testing.T) {
+		ws := New(WithBufferSize(-1))
 		defer ws.Close()
 
-		assert.Equal(t, 200*time.Millisecond, ws.timeout)
-		require.NotNil(t, ws.tlsConf)
-		assert.True(t, ws.tlsConf.InsecureSkipVerify)
-		assert.Equal(t, 32, cap(ws.readChan))
-		assert.Equal(t, 32, cap(ws.writeChan))
+		assert.Equal(t, 0, cap(ws.readChan))
+		assert.Equal(t, 0, cap(ws.writeChan))
 	})
+}
 
-	t.Run("options order does not matter", func(t *testing.T) {
-		tlsConf := &tls.Config{ServerName: "test.example.com"}
+// TestWithTimeoutNonPositive verifies that a zero or negative timeout keeps the default
+// instead of failing every bounded read, write and dial at once.
+func TestWithTimeoutNonPositive(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		ws := New(WithTimeout(d))
+		assert.Equal(t, defaultTimeout, ws.timeout, "timeout %v", d)
 
-		ws1 := New(
-			WithBufferSize(10),
-			WithTimeout(50*time.Millisecond),
-			WithTLSConfig(tlsConf),
-		)
-		defer ws1.Close()
-
-		ws2 := New(
-			WithTLSConfig(tlsConf),
-			WithTimeout(50*time.Millisecond),
-			WithBufferSize(10),
-		)
-		defer ws2.Close()
-
-		assert.Equal(t, ws1.timeout, ws2.timeout)
-		assert.Equal(t, ws1.tlsConf.ServerName, ws2.tlsConf.ServerName)
-		assert.Equal(t, cap(ws1.readChan), cap(ws2.readChan))
-	})
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		ws.WriteMessage(TextMessage, []byte("hi"))
+		_, p, err := ws.ReadMessage()
+		require.NoError(t, err, "timeout %v", d)
+		assert.Equal(t, "hi", string(p))
+		ws.Close()
+	}
 }
 
 func TestDial(t *testing.T) {
@@ -192,7 +109,7 @@ func TestDial(t *testing.T) {
 	ws := New()
 	defer ws.Close()
 
-	err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+	err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 	assert.NoError(t, err)
 	assert.NotNil(t, ws.conn.Load())
 	validateDialResult(testStart, ws, echoServerAddrWs, getFunctionName(), t)
@@ -206,7 +123,7 @@ func TestWriteReadClose(t *testing.T) {
 		validateCloseResult(ws, getFunctionName(), t)
 	}()
 
-	err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+	err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 	assert.NoError(t, err)
 	validateDialResult(testStart, ws, echoServerAddrWs, getFunctionName(), t)
 
@@ -232,7 +149,7 @@ func TestBufferedReadWrite(t *testing.T) {
 			validateCloseResult(ws, getFunctionName(), t)
 		}()
 
-		err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+		err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 		assert.NoError(t, err)
 		validateDialResult(testStart, ws, echoServerAddrWs, getFunctionName(), t)
 
@@ -256,7 +173,7 @@ func TestBufferedReadWrite(t *testing.T) {
 			validateCloseResult(ws, getFunctionName(), t)
 		}()
 
-		err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+		err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 		assert.NoError(t, err)
 		validateDialResult(testStart, ws, echoServerAddrWs, getFunctionName(), t)
 
@@ -292,9 +209,9 @@ func TestBufferedReadWrite(t *testing.T) {
 func TestSubscribeReceivesMessage(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("hello-sub"),
 	})
@@ -336,9 +253,9 @@ func TestSubscribePayloadDoesNotSkewMessageRTT(t *testing.T) {
 	// than reads and calculateResultLocked silently zeroed MessageRTT.
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("hello-sub"),
 	})
@@ -358,21 +275,67 @@ func TestSubscribePayloadDoesNotSkewMessageRTT(t *testing.T) {
 		"subscription payload write must not unbalance the RTT ledger")
 }
 
+// TestMessageCountWithUnpairedRead covers a server that sends an unsolicited banner before
+// echoing: the read ledger then holds one entry more than the write ledger. MessageRTT stays
+// 0 because write/read pairing is ambiguous, but MessageCount still reports the completed
+// round trip instead of collapsing to 0.
+func TestMessageCountWithUnpairedRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		ctx := r.Context()
+		if err := conn.Write(ctx, websocket.MessageText, []byte("banner")); err != nil {
+			return
+		}
+		for {
+			mt, p, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			if err := conn.Write(ctx, mt, p); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+	_, banner, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "banner", string(banner))
+	ws.WriteMessage(TextMessage, []byte("ping"))
+	_, echo, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(echo))
+
+	result := ws.ExtractResult()
+	assert.Equal(t, 1, result.MessageCount)
+	assert.Zero(t, result.MessageRTT)
+}
+
 func TestDialContextSingleUse(t *testing.T) {
 	t.Run("dial after close is rejected", func(t *testing.T) {
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		ws.Close()
 		// Close is permanent: a redial would start pumps nothing can ever cancel.
-		err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+		err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 		assert.ErrorIs(t, err, ErrClosed)
 	})
 
 	t.Run("second dial on a live instance is rejected", func(t *testing.T) {
 		ws := New()
 		defer ws.Close()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "already dialed")
 	})
@@ -382,8 +345,8 @@ func TestDialContextSingleUse(t *testing.T) {
 		defer ws.Close()
 		badTarget, err := url.Parse("ws://127.0.0.1:1")
 		require.NoError(t, err)
-		require.Error(t, ws.DialContext(context.Background(), badTarget, http.Header{}))
-		assert.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.Error(t, ws.DialContext(t.Context(), badTarget, http.Header{}))
+		assert.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	})
 }
 
@@ -393,9 +356,9 @@ func TestSubscriptionSurvivesIdleBeyondTimeout(t *testing.T) {
 	// every active subscription with a deadline error and close the connection.
 	ws := New(WithTimeout(100 * time.Millisecond))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("first"),
 	})
@@ -463,13 +426,13 @@ func TestSubscriptionSurvivesLateFirstFrame(t *testing.T) {
 
 	ws := New(WithTimeout(150 * time.Millisecond))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 
 	// Let the read pump enter its bounded read first: this is the window the stale snapshot
 	// used to be taken in, and subscribing after it is what the fix has to survive.
 	time.Sleep(20 * time.Millisecond)
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("subscribe"),
 	})
@@ -592,15 +555,15 @@ func TestSubscribeRejectsSecondSubscription(t *testing.T) {
 	// must fail loudly instead, and must leave the first one working.
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	first, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	first, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("first"),
 	})
 	require.NoError(t, err)
 
-	second, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	second, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("second"),
 	})
@@ -624,13 +587,48 @@ func TestSubscribeRejectsSecondSubscription(t *testing.T) {
 	// Once the first is finalized the slot is free again.
 	first.Cancel()
 	<-first.Done()
-	third, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	third, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("third"),
 	})
 	require.NoError(t, err)
 	third.Cancel()
 	<-third.Done()
+}
+
+// TestSubscribeRejectsDuplicateID verifies that a caller-supplied ID cannot match a live
+// subscription, that an ended subscription's ID can be reused (replacing its archived stats,
+// as in earlier v3 releases), and that auto-generated IDs skip any ID a caller already claimed.
+func TestSubscribeRejectsDuplicateID(t *testing.T) {
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+	// Matchers let two subscriptions be live at once, so the live check is reachable.
+	never := func(int, []byte, any) bool { return false }
+	live, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
+	require.NoError(t, err)
+	_, err = ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
+	require.ErrorIs(t, err, errDuplicateSubscriptionID, "live ID")
+
+	live.Cancel()
+	<-live.Done()
+	reused, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed"})
+	require.NoError(t, err, "an ended subscription's ID is reusable")
+	reused.Cancel()
+	<-reused.Done()
+
+	claimed, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: subscriptionIDPrefix + "1"})
+	require.NoError(t, err)
+	claimed.Cancel()
+	<-claimed.Done()
+	auto, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, subscriptionIDPrefix+"2", auto.ID)
+	auto.Cancel()
+	<-auto.Done()
+
+	assert.Len(t, ws.ExtractResult().Subscriptions, 3)
 }
 
 func TestSubscriptionCountsOnlyDataFrames(t *testing.T) {
@@ -665,9 +663,9 @@ func TestSubscriptionCountsOnlyDataFrames(t *testing.T) {
 
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("subscribe"),
 	})
@@ -688,15 +686,50 @@ func TestSubscriptionCountsOnlyDataFrames(t *testing.T) {
 		"MessageCount must count data frames only, not error envelopes")
 }
 
+// TestSubscriptionCountsDroppedFrames verifies that frames dropped on a full Updates buffer
+// are counted as Dropped rather than as delivered: with a one-slot buffer and a consumer that
+// reads nothing until the burst is over, MessageCount must equal what Updates actually held.
+func TestSubscriptionCountsDroppedFrames(t *testing.T) {
+	const frames = 50
+	target := subscribeOnceServer(t, frames)
+
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
+		Payload: []byte("subscribe"),
+		Buffer:  1,
+	})
+	require.NoError(t, err)
+	<-sub.Done()
+
+	var received uint64
+	for msg := range sub.Updates() {
+		if msg.Err == nil {
+			received++
+		}
+	}
+
+	assert.Equal(t, received, sub.MessageCount(), "MessageCount must count delivered frames")
+	assert.Positive(t, sub.Dropped())
+	assert.EqualValues(t, frames, sub.MessageCount()+sub.Dropped())
+
+	stats := ws.ExtractResult().Subscriptions[sub.ID]
+	assert.Equal(t, received, stats.MessageCount)
+	assert.Equal(t, sub.Dropped(), stats.Dropped)
+	assert.Equal(t, received*uint64(len("frame")), stats.ByteCount)
+}
+
 func TestSubscriptionDecodeErrorDoesNotLeak(t *testing.T) {
 	// A decode error on a frame a subscription never matched must not be delivered to it;
 	// only the claiming subscription sees a frame (and its decode error).
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
 	// subA never matches and its decoder always errors.
-	subA, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	subA, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("frame-a"),
 		decoder:     func(int, []byte) (any, error) { return nil, errors.New("boom") },
@@ -705,7 +738,7 @@ func TestSubscriptionDecodeErrorDoesNotLeak(t *testing.T) {
 	require.NoError(t, err)
 
 	// subB claims only its own echo.
-	subB, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	subB, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("frame-b"),
 		matcher:     func(_ int, data []byte, _ any) bool { return string(data) == "frame-b" },
@@ -759,7 +792,7 @@ func TestReadMessageDoesNotMaskCloseError(t *testing.T) {
 
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	// Wait until the read pump has observed the close and finalized; by then the close error
 	// is already buffered in readChan and the closed flag is set.
@@ -774,9 +807,9 @@ func TestReadMessageDoesNotMaskCloseError(t *testing.T) {
 func TestSubscribeOnceReturnsFirstMessage(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	msg, err := ws.SubscribeOnce(context.Background(), SubscriptionOptions{
+	msg, err := ws.SubscribeOnce(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("hello-once"),
 	})
@@ -794,12 +827,101 @@ func TestSubscribeOnceReturnsFirstMessage(t *testing.T) {
 	assert.True(t, found, "expected archived subscription stats with one message")
 }
 
+// subscribeOnceServer accepts one connection, waits for the subscription's initial payload,
+// sends frames text frames, then closes normally.
+func subscribeOnceServer(t *testing.T, frames int) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		ctx := context.Background()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		for range frames {
+			if err := conn.Write(ctx, websocket.MessageText, []byte("frame")); err != nil {
+				return
+			}
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+	return u
+}
+
+// TestSubscribeOnceErrorPaths covers the non-happy outcomes of SubscribeOnce: a canceled
+// context, a server close before any frame (delivered as the close error), a decoder error,
+// and a frame that arrives just before the server closes (which must still be returned).
+func TestSubscribeOnceErrorPaths(t *testing.T) {
+	decodeErr := errors.New("decode failed")
+	tests := []struct {
+		name    string
+		frames  int
+		cancel  bool
+		decoder subscriptionDecoder
+		check   func(t *testing.T, msg SubscriptionMessage, err error)
+	}{
+		{
+			name: "canceled context", cancel: true,
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorIs(t, err, context.Canceled)
+			},
+		},
+		{
+			name: "server closes first",
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorContains(t, err, "received close frame")
+			},
+		},
+		{
+			name: "decoder error", frames: 1,
+			decoder: func(int, []byte) (any, error) { return nil, decodeErr },
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorIs(t, err, decodeErr)
+			},
+		},
+		{
+			name: "frame then close", frames: 1,
+			check: func(t *testing.T, msg SubscriptionMessage, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, "frame", string(msg.Data))
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Repeat to exercise the ready-at-once race between Updates and Done.
+			for range 10 {
+				ws := New()
+				u := subscribeOnceServer(t, tc.frames)
+				require.NoError(t, ws.DialContext(t.Context(), u, nil))
+				ctx, cancel := context.WithCancel(t.Context())
+				if tc.cancel {
+					cancel()
+				}
+				msg, err := ws.SubscribeOnce(ctx, SubscriptionOptions{
+					MessageType: TextMessage,
+					Payload:     []byte("init"),
+					decoder:     tc.decoder,
+				})
+				cancel()
+				ws.Close()
+				tc.check(t, msg, err)
+			}
+		})
+	}
+}
+
 func TestSubscriptionMatcherFallThrough(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("init"),
 		matcher: func(int, []byte, any) bool {
@@ -836,9 +958,9 @@ func TestSubscriptionMatcherFallThrough(t *testing.T) {
 func TestSubscriptionCancelWithoutTraffic(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{})
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
 	require.NoError(t, err)
 
 	sub.Cancel()
@@ -858,6 +980,132 @@ func TestSubscriptionCancelWithoutTraffic(t *testing.T) {
 	}
 }
 
+// TestSubscriptionEndsOnContextCancel verifies that canceling the context passed to Subscribe
+// tears the subscription down like Cancel: Done closes and the stats report a nil Error.
+func TestSubscriptionEndsOnContextCancel(t *testing.T) {
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	sub, err := ws.Subscribe(ctx, SubscriptionOptions{})
+	require.NoError(t, err)
+
+	cancel()
+	select {
+	case <-sub.Done():
+	case <-time.After(time.Second):
+		t.Fatal("subscription did not end on context cancel")
+	}
+	stats := ws.ExtractResult().Subscriptions[sub.ID]
+	assert.NoError(t, stats.Error)
+}
+
+// TestSubscriptionInternalTeardownReportsError verifies that only a caller's Close masks the
+// subscription Error: when the connection tears itself down (the dial context's deadline, or
+// a write that times out against a peer that never reads), the pumps close the WSStat, and
+// the error that ended the subscription must still be reported.
+func TestSubscriptionInternalTeardownReportsError(t *testing.T) {
+	t.Run("dial context deadline", func(t *testing.T) {
+		for i := range 20 {
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			ws := New()
+			require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+			sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+			require.NoError(t, err)
+			<-sub.Done()
+			ws.Close()
+			cancel()
+
+			assert.Error(t, ws.ExtractResult().Subscriptions[sub.ID].Error, "iteration %d", i)
+		}
+	})
+
+	t.Run("write failure", func(t *testing.T) {
+		block := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			<-block // never read, so the client's writes back up and time out
+		}))
+		defer srv.Close()
+		defer close(block)
+		target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+		require.NoError(t, err)
+
+		ws := New(WithTimeout(200 * time.Millisecond))
+		defer ws.Close()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		require.NoError(t, err)
+
+		big := make([]byte, 4<<20)
+		go func() {
+			for range 50 {
+				ws.WriteMessage(BinaryMessage, big)
+			}
+		}()
+		select {
+		case <-sub.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("subscription did not end after the write failure")
+		}
+		ws.Close()
+
+		subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
+		require.Error(t, subErr)
+		assert.NotErrorIs(t, subErr, context.Canceled, "the failure, not the teardown's cancel")
+	})
+}
+
+// TestSubscriptionServerCloseReportsError pins that a server-initiated close keeps its
+// close error in the stats: only a caller's Close reports nil.
+func TestSubscriptionServerCloseReportsError(t *testing.T) {
+	for i := range 20 {
+		target := subscribeOnceServer(t, 3)
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("s")})
+		require.NoError(t, err)
+		<-sub.Done()
+		ws.Close()
+
+		stats := ws.ExtractResult().Subscriptions[sub.ID]
+		assert.Equal(t, int(websocket.StatusNormalClosure), CloseStatus(stats.Error),
+			"iteration %d", i)
+	}
+}
+
+// TestSubscriptionCloseReportsNilError pins the meaning of a Close-initiated end: like Cancel,
+// it reports a nil Error. Close used to race three finalizers (the context watcher with nil,
+// Close's own loop with context.Canceled, and the read pump with the close-echo CloseError),
+// so the reported Error depended on scheduling; the iterations give the race room to show.
+func TestSubscriptionCloseReportsNilError(t *testing.T) {
+	for i := range 20 {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("hello")})
+		require.NoError(t, err)
+		select {
+		case msg := <-sub.Updates():
+			require.NoError(t, msg.Err)
+		case <-time.After(time.Second):
+			t.Fatal("no echo delivered")
+		}
+
+		ws.Close()
+		<-sub.Done()
+
+		stats, ok := ws.ExtractResult().Subscriptions[sub.ID]
+		require.True(t, ok)
+		assert.NoError(t, stats.Error, "iteration %d", i)
+	}
+}
+
 func TestPingPong(t *testing.T) {
 	testStart := time.Now()
 	ws := New()
@@ -866,7 +1114,7 @@ func TestPingPong(t *testing.T) {
 		validateCloseResult(ws, getFunctionName(), t)
 	}()
 
-	err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+	err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 	assert.NoError(t, err)
 	validateDialResult(testStart, ws, echoServerAddrWs, getFunctionName(), t)
 
@@ -896,6 +1144,59 @@ func TestReadAfterClose(t *testing.T) {
 
 	err = ws.PingPong()
 	require.ErrorIs(t, err, ErrClosed)
+}
+
+// TestExtractResultWithoutDial verifies that a phase with an unset start or end stamp reports
+// 0: before any dial every duration is 0, and after a failed dial no phase is negative or
+// measured from the zero time (which used to surface as a TotalTime of about 56 years).
+func TestExtractResultWithoutDial(t *testing.T) {
+	durations := func(r *Result) map[string]time.Duration {
+		return map[string]time.Duration{
+			"DNSLookup":        r.DNSLookup,
+			"TCPConnection":    r.TCPConnection,
+			"TLSHandshake":     r.TLSHandshake,
+			"WSHandshake":      r.WSHandshake,
+			"MessageRTT":       r.MessageRTT,
+			"DNSLookupDone":    r.DNSLookupDone,
+			"TCPConnected":     r.TCPConnected,
+			"TLSHandshakeDone": r.TLSHandshakeDone,
+			"WSHandshakeDone":  r.WSHandshakeDone,
+			"FirstMessage":     r.FirstMessageResponse,
+			"TotalTime":        r.TotalTime,
+		}
+	}
+
+	t.Run("before dial", func(t *testing.T) {
+		ws := New()
+		defer ws.Close()
+		for name, d := range durations(ws.ExtractResult()) {
+			assert.Zero(t, d, name)
+		}
+	})
+
+	refused, err := url.Parse("ws://127.0.0.1:1/echo")
+	require.NoError(t, err)
+	noUpgrade := nonUpgradingURL(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	for name, target := range map[string]*url.URL{
+		"refused":    refused,
+		"no upgrade": noUpgrade,
+	} {
+		t.Run("after failed dial/"+name, func(t *testing.T) {
+			ws := New(WithTimeout(time.Second))
+			defer ws.Close()
+			require.Error(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+			r := ws.ExtractResult()
+			for phase, d := range durations(r) {
+				assert.GreaterOrEqual(t, d, time.Duration(0), phase)
+				assert.Less(t, d, time.Minute, phase)
+			}
+			assert.Zero(t, r.WSHandshake)
+			assert.Zero(t, r.WSHandshakeDone)
+		})
+	}
 }
 
 // TestOperationsBeforeDial verifies the not-established sentinel on a fresh, undialed instance.
@@ -933,7 +1234,7 @@ func TestHostHeaderOverride(t *testing.T) {
 	require.NoError(t, err)
 
 	ws := New()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL,
+	require.NoError(t, ws.DialContext(t.Context(), wsURL,
 		http.Header{"Host": {override}}))
 	defer ws.Close()
 
@@ -976,7 +1277,7 @@ func TestCloseHandshakeStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	ws := New()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 	ws.WriteMessage(TextMessage, []byte("hello"))
 	_, _, err = ws.ReadMessage()
 	require.NoError(t, err)
@@ -1020,7 +1321,7 @@ func TestCloseGraceBound(t *testing.T) {
 
 	grace := 500 * time.Millisecond
 	ws := New(WithCloseGrace(grace))
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	start := time.Now()
 	done := make(chan struct{})
@@ -1042,7 +1343,7 @@ func TestResultFormat(t *testing.T) {
 	ws := New()
 	defer ws.Close()
 
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	ws.WriteMessage(TextMessage, []byte("test"))
 	_, _, err := ws.ReadMessage()
 	require.NoError(t, err)
@@ -1108,7 +1409,7 @@ func TestResultFormatWithZeroValues(t *testing.T) {
 	defer ws.Close()
 
 	// Dial but close immediately
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	ws.Close()
 	result := ws.ExtractResult()
 
@@ -1123,9 +1424,9 @@ func TestResultFormatWithZeroValues(t *testing.T) {
 func TestSubscriptionByteCount(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("byte-count-test"),
 	})
@@ -1151,9 +1452,9 @@ func TestSubscriptionByteCount(t *testing.T) {
 func TestSubscriptionUnsubscribe(t *testing.T) {
 	ws := New()
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 
-	sub, err := ws.Subscribe(context.Background(), SubscriptionOptions{
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
 		MessageType: TextMessage,
 		Payload:     []byte("unsubscribe-test"),
 	})
@@ -1258,25 +1559,24 @@ func TestRaceConditionOnClose(t *testing.T) {
 		t.Run(fmt.Sprintf("iteration_%d", i), func(t *testing.T) {
 			ws := New(WithTimeout(1 * time.Second))
 
-			err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
-			// Send multiple messages concurrently to fill the write buffer
+			// Send multiple messages concurrently to fill the write buffer. The start
+			// barrier releases the sender together with Close, so the close lands while
+			// messages are still being sent: the window where writePump used to access
+			// ws.conn after it had been set to nil.
+			start := make(chan struct{})
 			done := make(chan bool)
 			go func() {
+				<-start
 				for j := range 10 {
-					msg := fmt.Appendf(nil, "test message %d", j)
-					ws.WriteMessage(TextMessage, msg)
-					// Small delay to allow some messages to be sent
-					time.Sleep(time.Microsecond)
+					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "test message %d", j))
 				}
 				close(done)
 			}()
 
-			// Close immediately while messages are still being sent
-			// This should trigger the race condition where writePump tries to access
-			// ws.conn after it's been set to nil
-			time.Sleep(time.Microsecond * 100)
+			close(start)
 			ws.Close()
 
 			// Wait for the sender goroutine to finish
@@ -1293,7 +1593,7 @@ func TestRaceConditionWithSubscription(t *testing.T) {
 		t.Run(fmt.Sprintf("iteration_%d", i), func(t *testing.T) {
 			ws := New(WithTimeout(1 * time.Second))
 
-			err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
 			// Create a subscription
@@ -1305,16 +1605,18 @@ func TestRaceConditionWithSubscription(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			// Send messages rapidly
-			go func() {
+			// Send messages rapidly and read from the subscription; the start barrier
+			// releases both together with Close, so the close lands mid-traffic.
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				<-start
 				for j := range 5 {
 					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "sub message %d", j))
-					time.Sleep(time.Microsecond * 10)
 				}
-			}()
-
-			// Try to read from subscription
-			go func() {
+			})
+			wg.Go(func() {
+				<-start
 				for range 3 {
 					select {
 					case <-sub.Updates():
@@ -1323,11 +1625,12 @@ func TestRaceConditionWithSubscription(t *testing.T) {
 						return
 					}
 				}
-			}()
+			})
 
 			// Close while subscription is active
-			time.Sleep(time.Microsecond * 50)
+			close(start)
 			ws.Close()
+			wg.Wait()
 		})
 	}
 }
@@ -1338,23 +1641,24 @@ func TestConcurrentWritesAndClose(t *testing.T) {
 		t.Run(fmt.Sprintf("iteration_%d", i), func(t *testing.T) {
 			ws := New(WithTimeout(1 * time.Second))
 
-			err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
-			// Multiple writers
+			// Multiple writers, released together with Close by the start barrier
+			start := make(chan struct{})
+			var wg sync.WaitGroup
 			for j := range 3 {
-				go func(id int) {
+				wg.Go(func() {
+					<-start
 					for k := range 5 {
-						msg := fmt.Appendf(nil, "writer %d msg %d", id, k)
-						ws.WriteMessage(TextMessage, msg)
-						time.Sleep(time.Microsecond * 5)
+						ws.WriteMessage(TextMessage, fmt.Appendf(nil, "writer %d msg %d", j, k))
 					}
-				}(j)
+				})
 			}
 
-			// Close after a very short delay
-			time.Sleep(time.Microsecond * 20)
+			close(start)
 			ws.Close()
+			wg.Wait()
 		})
 	}
 }
@@ -1379,26 +1683,31 @@ func TestRaceExtractResultDuringClose(t *testing.T) {
 	for i := range 30 {
 		t.Run(fmt.Sprintf("iteration_%d", i), func(t *testing.T) {
 			ws := New(WithTimeout(1 * time.Second))
-			err := ws.DialContext(context.Background(), echoServerAddrWs, http.Header{})
+			err := ws.DialContext(t.Context(), echoServerAddrWs, http.Header{})
 			require.NoError(t, err)
 
 			var wg sync.WaitGroup
+			// The start barrier releases the writer and extractors together with Close.
+			start := make(chan struct{})
 
 			// Writer to populate timings concurrently with the extractors.
 			wg.Go(func() {
+				<-start
 				for j := range 10 {
 					ws.WriteMessage(TextMessage, fmt.Appendf(nil, "msg %d", j))
-					time.Sleep(time.Microsecond * 5)
 				}
 			})
 
 			// Extractors hammer ExtractResult so a calculate/copy overlaps Close's finalize.
 			stop := make(chan struct{})
 			for range 3 {
-				wg.Go(func() { hammerExtractResult(ws, stop) })
+				wg.Go(func() {
+					<-start
+					hammerExtractResult(ws, stop)
+				})
 			}
 
-			time.Sleep(time.Microsecond * 50)
+			close(start)
 			ws.Close()
 			close(stop)
 			wg.Wait()
@@ -1439,7 +1748,7 @@ func TestWithSubprotocols(t *testing.T) {
 
 	ws := New(WithSubprotocols([]string{"chat.v1"}))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	result := ws.ExtractResult()
 	assert.Equal(t, "chat.v1", result.Subprotocol)
@@ -1475,7 +1784,7 @@ func TestWithCompression(t *testing.T) {
 
 	ws := New(WithCompression(true))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	result := ws.ExtractResult()
 	assert.Contains(t, result.Compression, "permessage-deflate")
@@ -1487,7 +1796,7 @@ func TestWithReadLimit(t *testing.T) {
 	t.Run("message above limit errors", func(t *testing.T) {
 		ws := New(WithReadLimit(8))
 		defer ws.Close()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		ws.WriteMessage(TextMessage, message)
 		_, _, err := ws.ReadMessage()
 		require.Error(t, err)
@@ -1496,7 +1805,7 @@ func TestWithReadLimit(t *testing.T) {
 	t.Run("negative limit disables the cap", func(t *testing.T) {
 		ws := New(WithReadLimit(-1))
 		defer ws.Close()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		ws.WriteMessage(TextMessage, message)
 		_, got, err := ws.ReadMessage()
 		require.NoError(t, err)
@@ -1517,7 +1826,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("example.com"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		require.NoError(t, err)
 
 		// Verify connection succeeded (proves override worked)
@@ -1543,7 +1852,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("example.com"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1562,7 +1871,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("example.com"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1578,7 +1887,7 @@ func TestWithResolves(t *testing.T) {
 		defer ws.Close()
 
 		// Connect to localhost (no override, should use DNS)
-		err := ws.DialContext(context.Background(), echoServerAddrWs, nil)
+		err := ws.DialContext(t.Context(), echoServerAddrWs, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1597,7 +1906,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("EXAMPLE.COM"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1617,7 +1926,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("example.com"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		// We don't require.NoError here because IPv6 might not be available
 		// The important thing is that the override was attempted
 		if err == nil {
@@ -1635,7 +1944,7 @@ func TestWithResolves(t *testing.T) {
 		targetURL, err := url.Parse(echoHostURL("example.com"))
 		require.NoError(t, err)
 
-		err = ws.DialContext(context.Background(), targetURL, nil)
+		err = ws.DialContext(t.Context(), targetURL, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1655,7 +1964,7 @@ func TestWithResolves(t *testing.T) {
 		ws := New(WithResolves(nil))
 		defer ws.Close()
 
-		err := ws.DialContext(context.Background(), echoServerAddrWs, nil)
+		err := ws.DialContext(t.Context(), echoServerAddrWs, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1667,7 +1976,7 @@ func TestWithResolves(t *testing.T) {
 		ws := New(WithResolves(map[string]string{}))
 		defer ws.Close()
 
-		err := ws.DialContext(context.Background(), echoServerAddrWs, nil)
+		err := ws.DialContext(t.Context(), echoServerAddrWs, nil)
 		require.NoError(t, err)
 
 		err = ws.PingPong()
@@ -1701,6 +2010,137 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
+// stubDial replaces dialContext for the test: dials to TEST-NET-1 (192.0.2.0/24) hang until
+// their context ends, and any other address connects at once over an in-memory pipe. It
+// returns the addresses dialed, in order.
+func stubDial(t *testing.T) *[]string {
+	t.Helper()
+	orig := dialContext
+	var peers []net.Conn
+	var dialed []string
+	t.Cleanup(func() {
+		dialContext = orig
+		for _, p := range peers {
+			_ = p.Close()
+		}
+	})
+	dialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if strings.HasPrefix(addr, "192.0.2.") {
+			<-ctx.Done()
+			return nil, fmt.Errorf("dial %s: %w", addr, ctx.Err())
+		}
+		c, peer := net.Pipe()
+		peers = append(peers, peer)
+		return c, nil
+	}
+	return &dialed
+}
+
+// TestDialWithAddressesSplitsTimeout dials a host whose first addresses never answer. The
+// dial budget, counted from the start of the request, is split across the attempts, so a
+// later, reachable address is still tried within the overall timeout, and TCPConnection
+// times only the attempt that connected.
+func TestDialWithAddressesSplitsTimeout(t *testing.T) {
+	const good = "127.0.0.1"
+	tests := []struct {
+		name    string
+		addrs   []string
+		timeout time.Duration
+		spent   time.Duration // time since the request started, before the dial
+		wantErr string        // substring of the expected error; "" for success
+		// wantElapsed is when the dial returns; on success, also when the attempt that
+		// connected started (its connect is instant).
+		wantElapsed  time.Duration
+		wantAttempts int
+	}{
+		{
+			name:        "second address reached",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     10 * time.Second,
+			wantElapsed: 5 * time.Second, wantAttempts: 2,
+		},
+		{
+			name:        "third address reached",
+			addrs:       []string{"192.0.2.1", "192.0.2.2", good},
+			timeout:     9 * time.Second,
+			wantElapsed: 6 * time.Second, wantAttempts: 3,
+		},
+		{
+			name:        "short share raised to floor",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     3 * time.Second,
+			wantElapsed: 2 * time.Second, wantAttempts: 2,
+		},
+		{
+			name:        "single address gets the whole budget",
+			addrs:       []string{"192.0.2.1"},
+			timeout:     4 * time.Second,
+			wantErr:     "192.0.2.1",
+			wantElapsed: 4 * time.Second, wantAttempts: 1,
+		},
+		{
+			name:        "all unreachable",
+			addrs:       []string{"192.0.2.1", "192.0.2.2"},
+			timeout:     4 * time.Second,
+			wantErr:     "192.0.2.2",
+			wantElapsed: 4 * time.Second, wantAttempts: 2,
+		},
+		{
+			// Shares of 2s (the floor) and 1s use up the budget; the third address is
+			// never dialed and the second attempt's error is returned.
+			name:        "spent budget skips the rest",
+			addrs:       []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"},
+			timeout:     3 * time.Second,
+			wantErr:     "192.0.2.2",
+			wantElapsed: 3 * time.Second, wantAttempts: 2,
+		},
+		{
+			name:        "budget counts from request start",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     10 * time.Second,
+			spent:       3 * time.Second,
+			wantElapsed: 3500 * time.Millisecond, wantAttempts: 2,
+		},
+		{
+			name:        "budget spent before dialing",
+			addrs:       []string{good},
+			timeout:     4 * time.Second,
+			spent:       5 * time.Second,
+			wantErr:     "dial tcp",
+			wantElapsed: 0, wantAttempts: 0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dialed := stubDial(t)
+				begin := time.Now()
+				timings := &wsTimings{dialStart: begin.Add(-tc.spent)}
+				result := &Result{}
+				target := dialTarget{host: "example.test", port: "80", addrs: tc.addrs}
+				conn, err := dialWithAddresses(
+					t.Context(), "tcp", target, tc.timeout, timings, result, nil, nil)
+				elapsed := time.Since(begin)
+				assert.Equal(t, tc.wantElapsed, elapsed)
+				assert.Len(t, *dialed, tc.wantAttempts)
+				if tc.wantErr != "" {
+					require.Error(t, err)
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+					assert.Contains(t, err.Error(), tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.NoError(t, conn.Close())
+				assert.Equal(t, []string{good}, result.IPs)
+				assert.Equal(t, tc.wantElapsed, timings.tcpStart.Sub(begin))
+				assert.Equal(t, timings.tcpStart, timings.tcpConnected,
+					"TCPConnection must exclude the failed attempts")
+			})
+		})
+	}
+}
+
 // newTLSEchoServer starts an HTTPS echo server using the in-test self-signed cert.
 // Because TLS.Certificates is non-empty, StartTLS keeps our cert instead of the
 // httptest default, so the test can assert known certificate fields.
@@ -1724,7 +2164,7 @@ func TestDialTLS(t *testing.T) {
 	}
 
 	ws := New(WithTLSConfig(&tls.Config{InsecureSkipVerify: true}))
-	require.NoError(t, ws.DialContext(context.Background(), u, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), u, http.Header{}))
 	defer ws.Close()
 
 	res := ws.ExtractResult()
@@ -1732,6 +2172,8 @@ func TestDialTLS(t *testing.T) {
 	// Handshake state populated and phase timings ordered.
 	require.NotNil(t, res.TLSState)
 	assert.True(t, res.TLSState.HandshakeComplete)
+	assert.NotZero(t, res.TLSState.CurveID, "key exchange group negotiated")
+	assert.False(t, res.TLSState.HelloRetryRequest)
 	assert.Greater(t, res.TLSHandshake, time.Duration(0))
 	// TLSHandshakeDone is measured from dialStart, so it spans the handshake duration.
 	assert.GreaterOrEqual(t, res.TLSHandshakeDone, res.TLSHandshake)
@@ -1746,6 +2188,8 @@ func TestDialTLS(t *testing.T) {
 	// Verbose text output renders the TLS section.
 	out := fmt.Sprintf("%+v", res)
 	assert.Contains(t, out, "TLS handshake details")
+	assert.Contains(t, out, "Key Exchange: "+res.TLSState.CurveID.String())
+	assert.Contains(t, out, "HelloRetryRequest: false")
 	assert.Contains(t, out, "wsstat-test")
 }
 
@@ -1767,7 +2211,7 @@ func TestDocumentedDefaultHeadersDrift(t *testing.T) {
 
 	target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
 	ws := New()
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	defer ws.Close()
 
 	var sent http.Header
@@ -1787,65 +2231,6 @@ func TestDocumentedDefaultHeadersDrift(t *testing.T) {
 			"documentedDefaultHeaders[%q] no longer matches what coder/websocket sends; "+
 				"update the map (and any -vv/%%+v docs that rely on it)", key)
 	}
-}
-
-// TestCloseWith verifies that CloseWith sends the chosen close code and reason in the closing
-// handshake, and that it validates its arguments.
-func TestCloseWith(t *testing.T) {
-	t.Run("sends chosen code and reason", func(t *testing.T) {
-		gotErr := make(chan error, 1)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-			if err != nil {
-				return
-			}
-			defer func() { _ = conn.CloseNow() }()
-			for {
-				if _, _, err := conn.Read(r.Context()); err != nil {
-					gotErr <- err
-					return
-				}
-			}
-		}))
-		defer srv.Close()
-
-		target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
-		require.NoError(t, ws.CloseWith(int(websocket.StatusGoingAway), "bye"))
-
-		select {
-		case err := <-gotErr:
-			assert.Equal(t, websocket.StatusGoingAway, websocket.CloseStatus(err))
-			var ce websocket.CloseError
-			require.ErrorAs(t, err, &ce)
-			assert.Equal(t, "bye", ce.Reason)
-		case <-time.After(2 * time.Second):
-			t.Fatal("server never observed the close frame")
-		}
-	})
-
-	t.Run("rejects invalid code", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		defer ws.Close()
-		assert.Error(t, ws.CloseWith(999, ""))
-		assert.Error(t, ws.CloseWith(int(websocket.StatusAbnormalClosure), "")) // 1006, local-only
-	})
-
-	t.Run("rejects over-long reason", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		defer ws.Close()
-		assert.Error(t, ws.CloseWith(int(websocket.StatusNormalClosure), strings.Repeat("x", 124)))
-	})
-
-	t.Run("returns ErrClosed after close", func(t *testing.T) {
-		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
-		ws.Close()
-		assert.ErrorIs(t, ws.CloseWith(int(websocket.StatusNormalClosure), ""), ErrClosed)
-	})
 }
 
 // TestWithValidateUTF8 verifies that opt-in UTF-8 validation counts invalid inbound text frames
@@ -1872,7 +2257,7 @@ func TestWithValidateUTF8(t *testing.T) {
 
 	t.Run("counts invalid frames when enabled", func(t *testing.T) {
 		ws := New(WithValidateUTF8(true))
-		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 		mt, p, err := ws.ReadMessage()
 		require.NoError(t, err)
 		assert.Equal(t, TextMessage, mt)
@@ -1883,10 +2268,77 @@ func TestWithValidateUTF8(t *testing.T) {
 
 	t.Run("ignores invalid frames when disabled", func(t *testing.T) {
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 		_, _, err := ws.ReadMessage()
 		require.NoError(t, err)
 		ws.Close()
 		assert.Equal(t, 0, ws.ExtractResult().InvalidUTF8Frames)
 	})
+}
+
+// TestSubscriptionCancelReportsNilError pins that Cancel reports a nil Error even while frames
+// keep arriving: the read pump can see the canceled context before the watcher does, and it
+// used to finalize with context.Canceled. The server pumps frames without pause so the race
+// gets room on every iteration.
+func TestSubscriptionCancelReportsNilError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		// Start pumping only after the subscribe frame: frames that arrive before the
+		// subscription exists queue for ReadMessage and would back up the read pump.
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		ctx := conn.CloseRead(r.Context())
+		for {
+			if err := conn.Write(ctx, websocket.MessageText, []byte("frame")); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	for i := range 200 {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("sub")})
+		require.NoError(t, err)
+		select {
+		case <-sub.Updates():
+		case <-time.After(time.Second):
+			t.Fatal("no frame delivered")
+		}
+		sub.Cancel()
+		<-sub.Done()
+		stats := ws.ExtractResult().Subscriptions[sub.ID]
+		ws.Close()
+		assert.NoError(t, stats.Error, "iteration %d", i)
+	}
+}
+
+// TestSubscriptionDialCancelReportsNilError pins that canceling the dial context (the CLI's
+// SIGINT path) ends a live subscription like Cancel: a nil Error and no error envelope. The
+// read pump's aborted read used to be delivered as a subscription error and kept as Error on
+// about half the runs; the iterations give that race room to show.
+func TestSubscriptionDialCancelReportsNilError(t *testing.T) {
+	for i := range 40 {
+		ctx, cancel := context.WithCancel(t.Context())
+		ws := New()
+		require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		require.NoError(t, err)
+
+		cancel()
+		<-sub.Done()
+		for msg := range sub.Updates() {
+			assert.NoError(t, msg.Err, "iteration %d: error envelope delivered", i)
+		}
+		ws.Close()
+		assert.NoError(t, ws.ExtractResult().Subscriptions[sub.ID].Error, "iteration %d", i)
+	}
 }

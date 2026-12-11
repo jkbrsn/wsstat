@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha1" //nolint:gosec // RFC 6455 mandates SHA-1 for the handshake accept key
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,9 +127,11 @@ func entryByID(t *testing.T, r *CheckReport, id string) CheckEntry {
 }
 
 func TestRunCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
+		fast    bool        // use newCheckClientFast: the server forces timeout paths
 		id      string      // check to assert (empty means assert whole report)
 		want    CheckStatus // expected status for id
 		assert  func(*testing.T, *CheckReport)
@@ -163,6 +167,7 @@ func TestRunCheck(t *testing.T) {
 		{
 			name:    "close without echo warns close-echo",
 			handler: noCloseEchoHandler,
+			fast:    true,
 			id:      checkCloseEcho,
 			want:    CheckWarn,
 		},
@@ -170,8 +175,13 @@ func TestRunCheck(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			target := newCheckServer(t, tc.handler)
-			report, err := newCheckClient().RunCheck(context.Background(), target)
+			c := newCheckClient()
+			if tc.fast {
+				c = newCheckClientFast()
+			}
+			report, err := c.RunCheck(t.Context(), target)
 			require.NoError(t, err)
 			require.Len(t, report.Entries, len(checkOrder))
 			if tc.assert != nil {
@@ -231,12 +241,14 @@ func acceptBadVersionHandler(w http.ResponseWriter, r *http.Request) {
 
 // noCloseEchoHandler completes the handshake but never answers the closing handshake: it reads
 // and discards frames (never echoing a close) until the client goes away or a deadline fires.
+// The deadline outlasts newCheckClientFast's close grace, so the client gives up waiting for
+// the echo before the server drops the connection.
 func noCloseEchoHandler(w http.ResponseWriter, r *http.Request) {
 	conn, ok := rawUpgrade(w, r, nil)
 	if !ok {
 		return
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	_, _ = io.Copy(io.Discard, conn)
 	_ = conn.Close()
 }
@@ -249,7 +261,7 @@ func TestRunCheckUnreachable(t *testing.T) {
 	require.NoError(t, err)
 	server.Close() // nothing listens on this port anymore
 
-	report, err := newCheckClient().RunCheck(context.Background(), target)
+	report, err := newCheckClient().RunCheck(t.Context(), target)
 	require.Error(t, err)
 	assert.Nil(t, report)
 	assert.Contains(t, err.Error(), "dialing")
@@ -262,7 +274,7 @@ func TestRunCheckUpgradeRefused(t *testing.T) {
 		http.Error(w, "no websockets here", http.StatusForbidden)
 	})
 
-	report, err := newCheckClient().RunCheck(context.Background(), target)
+	report, err := newCheckClient().RunCheck(t.Context(), target)
 	require.NoError(t, err)
 	require.Len(t, report.Entries, len(checkOrder))
 
@@ -295,8 +307,9 @@ func silentHandler(w http.ResponseWriter, r *http.Request) {
 // exercises: a server that never pongs fails behavior.ping-pong, and one that swallows a
 // fragmented message fails behavior.fragmentation.
 func TestRunCheckNoPong(t *testing.T) {
+	t.Parallel()
 	target := newCheckServer(t, silentHandler)
-	report, err := newCheckClientFast().RunCheck(context.Background(), target)
+	report, err := newCheckClientFast().RunCheck(t.Context(), target)
 	require.NoError(t, err)
 
 	assert.Equal(t, CheckFail, entryByID(t, report, checkPingPong).Status)
@@ -342,7 +355,7 @@ func rejectDeflateHandler(w http.ResponseWriter, r *http.Request) {
 func TestRunCheckDeflateBranches(t *testing.T) {
 	t.Run("not negotiated passes", func(t *testing.T) {
 		target := newCheckServer(t, noDeflateHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkDeflate)
 		assert.Equal(t, CheckPass, e.Status)
@@ -351,7 +364,7 @@ func TestRunCheckDeflateBranches(t *testing.T) {
 
 	t.Run("rejected negotiation warns", func(t *testing.T) {
 		target := newCheckServer(t, rejectDeflateHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		assert.Equal(t, CheckWarn, entryByID(t, report, checkDeflate).Status)
 	})
@@ -386,14 +399,14 @@ func versionProbeErrorHandler(w http.ResponseWriter, r *http.Request) {
 func TestRunCheckVersionBranches(t *testing.T) {
 	t.Run("rejected without version header warns", func(t *testing.T) {
 		target := newCheckServer(t, versionNoHeaderHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		assert.Equal(t, CheckWarn, entryByID(t, report, checkVersionReject).Status)
 	})
 
 	t.Run("probe transport error warns", func(t *testing.T) {
 		target := newCheckServer(t, versionProbeErrorHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkVersionReject)
 		assert.Equal(t, CheckWarn, e.Status)
@@ -414,12 +427,117 @@ func TestProbeVersionSendsHostOverride(t *testing.T) {
 	})
 
 	header := http.Header{"Host": {"vhost.example"}}
-	status, _, err := newCheckClient().probeVersion(context.Background(), target, header)
+	status, _, err := newCheckClient().probeVersion(t.Context(), target, header)
 	require.NoError(t, err)
 
 	assert.Equal(t, http.StatusUpgradeRequired, status)
 	assert.Equal(t, "vhost.example", gotHost)
 	assert.NotEqual(t, target.Host, gotHost)
+}
+
+// TestProbeTransportErrors drives the version-reject probe's transport through its failure
+// modes. Every target uses an unresolvable host mapped by --resolve, so each case also proves
+// the probe dials the override rather than the system resolver (which would fail on DNS).
+func TestProbeTransportErrors(t *testing.T) {
+	t.Parallel()
+
+	refused, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	refusedAddr := refused.Addr().String()
+	require.NoError(t, refused.Close()) // nothing listens now
+
+	reject := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUpgradeRequired)
+	}
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(reject))
+	t.Cleanup(tlsServer.Close)
+
+	// silent accepts the TCP connection but never answers the request; each connection ends
+	// when the client gives up and closes its side.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = silent.Close() })
+	go func() {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				_ = conn.Close()
+			}()
+		}
+	}()
+
+	tests := []struct {
+		name   string
+		scheme string
+		addr   string // where --resolve sends probe.test
+		check  func(*testing.T, error)
+	}{
+		{
+			name:   "connection refused",
+			scheme: "ws",
+			addr:   refusedAddr,
+			check: func(t *testing.T, err error) {
+				assert.ErrorIs(t, err, syscall.ECONNREFUSED)
+			},
+		},
+		{
+			name:   "untrusted certificate",
+			scheme: "wss",
+			addr:   tlsServer.Listener.Addr().String(),
+			check: func(t *testing.T, err error) {
+				var certErr *tls.CertificateVerificationError
+				assert.ErrorAs(t, err, &certErr)
+			},
+		},
+		{
+			name:   "no response times out",
+			scheme: "ws",
+			addr:   silent.Addr().String(),
+			check: func(t *testing.T, err error) {
+				var netErr net.Error
+				require.ErrorAs(t, err, &netErr)
+				assert.True(t, netErr.Timeout(), "want a timeout, got %v", err)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, port, err := net.SplitHostPort(tc.addr)
+			require.NoError(t, err)
+			c := &Client{
+				mode:     ModeCheck,
+				timeout:  200 * time.Millisecond,
+				resolves: map[string]string{net.JoinHostPort("probe.test", port): "127.0.0.1"},
+			}
+			target := &url.URL{Scheme: tc.scheme, Host: net.JoinHostPort("probe.test", port)}
+			_, _, err = c.probeVersion(t.Context(), target, nil)
+			require.Error(t, err)
+			tc.check(t, err)
+		})
+	}
+
+	// The same TLS server passes once --insecure skips verification, so the certificate is
+	// the only thing that failed above.
+	t.Run("insecure accepts the certificate", func(t *testing.T) {
+		t.Parallel()
+		_, port, err := net.SplitHostPort(tlsServer.Listener.Addr().String())
+		require.NoError(t, err)
+		c := &Client{
+			mode:     ModeCheck,
+			timeout:  2 * time.Second,
+			insecure: true,
+			resolves: map[string]string{net.JoinHostPort("probe.test", port): "127.0.0.1"},
+		}
+		target := &url.URL{Scheme: "wss", Host: net.JoinHostPort("probe.test", port)}
+		status, _, err := c.probeVersion(t.Context(), target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusUpgradeRequired, status)
+	})
 }
 
 // readWSFrame reads and discards one WebSocket frame from a hijacked connection, returning its
@@ -487,9 +605,10 @@ func closeWrongCodeHandler(w http.ResponseWriter, r *http.Request) {
 // TestRunCheckCloseBranches covers the close-echo outcomes the mirroring echo server cannot
 // reach: a non-1000 registered echo warns, and a fresh-connection dial failure skips.
 func TestRunCheckCloseBranches(t *testing.T) {
+	t.Parallel()
 	t.Run("non-1000 registered code warns", func(t *testing.T) {
 		target := newCheckServer(t, closeWrongCodeHandler)
-		report, err := newCheckClientFast().RunCheck(context.Background(), target)
+		report, err := newCheckClientFast().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkCloseEcho)
 		assert.Equal(t, CheckWarn, e.Status)
@@ -502,7 +621,7 @@ func TestRunCheckCloseBranches(t *testing.T) {
 		require.NoError(t, err)
 		server.Close() // nothing listens now
 		b := newCheckBuilder(u)
-		newCheckClient().checkCloseHandshake(context.Background(), u, nil, b)
+		newCheckClient().checkCloseHandshake(t.Context(), u, nil, b)
 		assert.Equal(t, CheckSkip, b.entries[checkCloseEcho].Status)
 	})
 }
@@ -519,7 +638,7 @@ func TestSubprotocolEchoDialBranches(t *testing.T) {
 		require.NoError(t, err)
 		server.Close() // nothing listens now
 		b := newCheckBuilder(u)
-		newCheckClient().checkSubprotocolEcho(context.Background(), u, nil, b)
+		newCheckClient().checkSubprotocolEcho(t.Context(), u, nil, b)
 		assert.Equal(t, CheckSkip, b.entries[checkSubprotoEcho].Status)
 	})
 
@@ -532,7 +651,7 @@ func TestSubprotocolEchoDialBranches(t *testing.T) {
 			coderEcho(w, r)
 		})
 		b := newCheckBuilder(target)
-		newCheckClient().checkSubprotocolEcho(context.Background(), target, nil, b)
+		newCheckClient().checkSubprotocolEcho(t.Context(), target, nil, b)
 		e := b.entries[checkSubprotoEcho]
 		assert.Equal(t, CheckWarn, e.Status)
 		assert.Contains(t, e.Detail, "handshake rejected")
@@ -548,7 +667,7 @@ func TestFragmentationDialFailureSkips(t *testing.T) {
 	require.NoError(t, err)
 	server.Close() // nothing listens now
 	b := newCheckBuilder(u)
-	newCheckClient().checkFragmentationTolerance(context.Background(), u, nil, b)
+	newCheckClient().checkFragmentationTolerance(t.Context(), u, nil, b)
 	e := b.entries[checkFragmentation]
 	assert.Equal(t, CheckSkip, e.Status)
 	assert.Contains(t, e.Detail, "handshake failed")
@@ -599,7 +718,7 @@ func TestRecordSubprotocolNone(t *testing.T) {
 // verdicts (which would trip the exit-3 CI gate) and records every check as skipped instead.
 func TestRunCheckCanceled(t *testing.T) {
 	target := newCheckServer(t, coderEcho)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	report, err := newCheckClient().RunCheck(ctx, target)
@@ -622,7 +741,7 @@ func TestCheckCancellationSkips(t *testing.T) {
 	target := newCheckServer(t, coderEcho)
 	header, err := parseHeaders(nil)
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	c := newCheckClient()

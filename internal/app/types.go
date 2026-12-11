@@ -52,6 +52,12 @@ type timingTLSJSON struct {
 	Version          string `json:"version,omitempty"`
 	CipherSuite      string `json:"cipher_suite,omitempty"`
 	PeerCertificates int    `json:"peer_certificates,omitempty"`
+	// Curve is the negotiated key-exchange group (e.g. X25519MLKEM768); omitted when the
+	// handshake used no (EC)DHE exchange.
+	Curve string `json:"curve,omitempty"`
+	// HelloRetryRequest is true when the server asked the client to retry its hello with a
+	// different key share, which costs the handshake an extra round trip.
+	HelloRetryRequest bool `json:"hello_retry_request,omitempty"`
 }
 
 type timingDurationsJSON struct {
@@ -94,6 +100,7 @@ type subscriptionEntryJSON struct {
 	ID                 string   `json:"id"`
 	Messages           uint64   `json:"messages"`
 	Bytes              uint64   `json:"bytes"`
+	Dropped            uint64   `json:"dropped,omitempty"` // frames lost to a full buffer
 	FirstEventMs       *float64 `json:"first_event_ms,omitempty"`
 	LastEventMs        *float64 `json:"last_event_ms,omitempty"`
 	MeanInterArrivalMs *float64 `json:"mean_inter_arrival_ms,omitempty"`
@@ -197,6 +204,16 @@ type subscriptionMessageJSON struct {
 	Payload     any    `json:"payload,omitempty"`
 }
 
+// subscriptionErrorJSON is the NDJSON record for a per-frame subscription error in stream mode,
+// such as a frame that failed to decode or the read error that ended the subscription (other
+// than a normal or going-away close).
+type subscriptionErrorJSON struct {
+	Schema    string `json:"schema_version"`
+	Type      string `json:"type"` // "subscription_error"
+	Timestamp string `json:"timestamp,omitempty"`
+	Error     string `json:"error"`
+}
+
 func buildTimingTarget(result *wsstat.Result, fallback *url.URL) *timingTargetJSON {
 	if result == nil {
 		return nil
@@ -223,6 +240,10 @@ func buildTimingTarget(result *wsstat.Result, fallback *url.URL) *timingTargetJS
 		if len(result.TLSState.PeerCertificates) > 0 {
 			tlsInfo.PeerCertificates = len(result.TLSState.PeerCertificates)
 		}
+		if result.TLSState.CurveID != 0 {
+			tlsInfo.Curve = result.TLSState.CurveID.String()
+		}
+		tlsInfo.HelloRetryRequest = result.TLSState.HelloRetryRequest
 		target.TLS = tlsInfo
 	}
 	if target.URL == "" && target.Host == "" && len(target.IPs) == 0 && target.TLS == nil &&

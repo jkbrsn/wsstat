@@ -5,19 +5,66 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jkbrsn/wsstat/v3"
 )
 
-// handleSubscriptionTick handles a subscription tick.
-func (c *Client) handleSubscriptionTick(wsClient *wsstat.WSStat, target *url.URL) {
-	result := wsClient.ExtractResult()
-	if !c.quiet {
-		c.printSubscriptionSummary(target, result)
+// handleSubscriptionTick prints a subscription summary unless -q is set, returning its write
+// error.
+func (c *Client) handleSubscriptionTick(target *url.URL, result *wsstat.Result) error {
+	if c.quiet {
+		return nil
 	}
+	return c.printSubscriptionSummary(target, result)
+}
+
+// periodicSummary prints a --summary-interval snapshot, followed by a separating blank line in
+// text mode. -q suppresses both.
+func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error {
+	if c.quiet {
+		return nil
+	}
+	if err := c.printSubscriptionSummary(target, wsClient.ExtractResult()); err != nil {
+		return err
+	}
+	if c.output == OutputText {
+		fmt.Fprintln(c.out())
+	}
+	return c.writeErr()
+}
+
+// streamEndErr reports how a stream that ended without a caller interrupt failed its contract:
+// it ended on an error other than a normal or going-away close, or before delivering the
+// limit's worth of frames. It returns nil for a clean end. Once the limit is met the final
+// error is irrelevant: the loop's own Cancel races whatever the connection does next, so a
+// server that drops right after the last frame can still finalize the subscription with EOF.
+func streamEndErr(limit, got int, final error) error {
+	if limit > 0 && got >= limit {
+		return nil
+	}
+	abnormal := final != nil && !isNormalClose(final)
+	short := limit > 0 && got < limit
+	switch {
+	case abnormal && short:
+		return fmt.Errorf("stream ended after %d of %d messages: %w", got, limit, final)
+	case abnormal:
+		return fmt.Errorf("stream ended: %w", final)
+	case short:
+		return fmt.Errorf("stream ended after %d of %d messages", got, limit)
+	}
+	return nil
+}
+
+// isNormalClose reports whether err carries a normal-closure or going-away close status.
+func isNormalClose(err error) bool {
+	switch websocket.StatusCode(wsstat.CloseStatus(err)) {
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway:
+		return true
+	}
+	return false
 }
 
 // openSubscription opens a subscription to the target WebSocket server.
@@ -78,15 +125,8 @@ func (c *Client) runSubscriptionLoop(
 	messageIndex := 0
 	limit := c.count
 
-	// finish drains whatever is still buffered behind the subscription's close, then reports
-	// the summary. The core closes the update buffer before closing Done, so Done and Updates
-	// go ready together and this loop can observe Done with frames still queued; without the
-	// drain those frames are lost from both stdout and the --file capture.
 	finish := func() error {
-		var err error
-		messageIndex, err = c.drainSubscription(subscription, messageIndex, limit)
-		c.handleSubscriptionTick(wsClient, target)
-		return err
+		return c.finishSubscription(ctx, wsClient, subscription, target, messageIndex, limit)
 	}
 
 	for {
@@ -104,12 +144,8 @@ func (c *Client) runSubscriptionLoop(
 				<-subscription.Done()
 				return finish()
 			}
-			if msg.Err != nil {
-				fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
-				continue
-			}
-			messageIndex++
-			if err := c.emitMessage(messageIndex, msg); err != nil {
+			var err error
+			if messageIndex, err = c.deliverUpdate(messageIndex, msg); err != nil {
 				return err
 			}
 			if limit > 0 && messageIndex >= limit {
@@ -120,12 +156,38 @@ func (c *Client) runSubscriptionLoop(
 		case <-sender.c():
 			sender.send(wsClient)
 		case <-tickerC(ticker):
-			c.handleSubscriptionTick(wsClient, target)
-			if c.output == OutputText {
-				fmt.Println()
+			if err := c.periodicSummary(wsClient, target); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+// finishSubscription drains whatever is still buffered behind the subscription's close, then
+// reports the summary. The core closes the update buffer before closing Done, so Done and
+// Updates go ready together and the loop can observe Done with frames still queued; without the
+// drain those frames are lost from both stdout and the --file capture. A drain error ends the
+// run without a summary, as an emit error does in the main loop. Unless the caller interrupted
+// the run, a stream that ended short or on an abnormal close is an error.
+func (c *Client) finishSubscription(
+	ctx context.Context,
+	wsClient *wsstat.WSStat,
+	subscription *wsstat.Subscription,
+	target *url.URL,
+	from, limit int,
+) error {
+	got, err := c.drainSubscription(subscription, from, limit)
+	if err != nil {
+		return err
+	}
+	result := wsClient.ExtractResult()
+	if err := c.handleSubscriptionTick(target, result); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return streamEndErr(limit, got, result.Subscriptions[subscription.ID].Error)
 }
 
 // drainSubscription emits the frames still sitting in the update buffer after the subscription
@@ -138,7 +200,9 @@ func (c *Client) drainSubscription(
 	index := from
 	for msg := range subscription.Updates() {
 		if msg.Err != nil {
-			fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
+			if err := c.printSubscriptionError(msg); err != nil {
+				return index, err
+			}
 			continue
 		}
 		if limit > 0 && index >= limit {
@@ -210,6 +274,38 @@ func (c *Client) emitMessage(index int, msg wsstat.SubscriptionMessage) error {
 	return c.printSubscriptionMessage(index, msg)
 }
 
+// deliverUpdate handles one update from the subscription: it reports a per-frame error, or
+// emits the frame under the next index. It returns the index of the last emitted frame.
+func (c *Client) deliverUpdate(index int, msg wsstat.SubscriptionMessage) (int, error) {
+	if msg.Err != nil {
+		return index, c.printSubscriptionError(msg)
+	}
+	return index + 1, c.emitMessage(index+1, msg)
+}
+
+// printSubscriptionError reports a per-frame subscription error: as a subscription_error record
+// under -o json, so the NDJSON stream is a complete record of the run, and as a stderr line
+// otherwise, keeping stdout payload-only in raw mode. A normal or going-away close is how a
+// stream is meant to end, not an error; the summary still records it.
+func (c *Client) printSubscriptionError(msg wsstat.SubscriptionMessage) error {
+	if isNormalClose(msg.Err) {
+		return nil
+	}
+	if c.output != OutputJSON {
+		fmt.Fprintf(c.errOut(), "subscription error: %v\n", msg.Err)
+		return nil
+	}
+	rec := subscriptionErrorJSON{
+		Schema: JSONSchemaVersion,
+		Type:   "subscription_error",
+		Error:  msg.Err.Error(),
+	}
+	if !msg.Received.IsZero() {
+		rec.Timestamp = msg.Received.Format(time.RFC3339Nano)
+	}
+	return c.printJSONLine(rec)
+}
+
 // subscriptionPayload returns the initial payload to be sent to the server.
 func (c *Client) subscriptionPayload() (int, []byte, error) {
 	if len(c.textMessages) > 0 {
@@ -275,6 +371,7 @@ func (*Client) subscriptionSummaryJSON(
 				ID:                 id,
 				Messages:           stats.MessageCount,
 				Bytes:              stats.ByteCount,
+				Dropped:            stats.Dropped,
 				FirstEventMs:       msPtr(stats.FirstEvent),
 				LastEventMs:        msPtr(stats.LastEvent),
 				MeanInterArrivalMs: msPtr(stats.MeanInterArrival),
@@ -295,6 +392,9 @@ func (*Client) subscriptionSummaryJSON(
 //   - The context is canceled (if count == 0 for unlimited), or
 //   - The server closes the connection
 //
+// Unless ctx was canceled, it returns an error when the stream ended before count frames
+// arrived (count > 0) or on an error other than a normal or going-away close.
+//
 // If summaryInterval is configured, periodic subscription summaries are printed.
 // Use context cancellation for graceful shutdown.
 func (c *Client) StreamSubscription(ctx context.Context, target *url.URL) error {
@@ -304,49 +404,30 @@ func (c *Client) StreamSubscription(ctx context.Context, target *url.URL) error 
 	}
 	defer wsClient.Close()
 
-	if !c.quiet {
-		result := wsClient.ExtractResult()
-		if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
-			subscription.Cancel()
-			<-subscription.Done()
-			return err
-		}
-		if c.output == OutputText {
-			fmt.Println()
-			fmt.Println(c.colorizeOrange("Streaming subscription events"))
-		}
+	if err := c.printStreamHeader(wsClient); err != nil {
+		subscription.Cancel()
+		<-subscription.Done()
+		return err
 	}
-
 	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
 }
 
-// StreamSubscriptionOnce establishes a WebSocket connection, receives exactly one event,
-// prints it, and exits. This is equivalent to StreamSubscription with count=1, but optimized
-// for the single-message case.
-//
-// Validation ensures count equals 1 when using this mode.
-func (c *Client) StreamSubscriptionOnce(ctx context.Context, target *url.URL) error {
-	originalCount := c.count
-	c.count = 1
-	defer func() { c.count = originalCount }()
-
-	wsClient, subscription, err := c.openSubscription(ctx, target)
-	if err != nil {
+// printStreamHeader prints the request details and, in text mode, the streaming banner. --once
+// omits the banner, since a single event follows; -q suppresses the whole header.
+func (c *Client) printStreamHeader(wsClient *wsstat.WSStat) error {
+	if c.quiet {
+		return nil
+	}
+	result := wsClient.ExtractResult()
+	if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
 		return err
 	}
-	defer wsClient.Close()
-
-	if !c.quiet {
-		result := wsClient.ExtractResult()
-		if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
-			subscription.Cancel()
-			<-subscription.Done()
-			return err
-		}
+	if c.output != OutputText {
+		return nil
 	}
-
-	if c.output == OutputText {
-		fmt.Println()
+	fmt.Fprintln(c.out())
+	if !c.once {
+		fmt.Fprintln(c.out(), c.colorizeOrange("Streaming subscription events"))
 	}
-	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
+	return c.writeErr()
 }
