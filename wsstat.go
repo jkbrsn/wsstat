@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,6 +260,7 @@ type wsWrite struct {
 type wsTimings struct {
 	dialStart        time.Time   // Time when the dialing process started
 	dnsLookupDone    time.Time   // Time when the DNS lookup is done
+	tcpStart         time.Time   // Time when the winning TCP connect attempt started
 	tcpConnected     time.Time   // Time when the TCP connection is established
 	tlsHandshakeDone time.Time   // Time when the TLS handshake is completed
 	wsHandshakeDone  time.Time   // Time when the WS handshake is completed
@@ -278,7 +280,7 @@ func (ws *WSStat) calculateResultLocked() {
 	// finished (before a dial, or after one that failed part-way).
 	t := ws.timings
 	ws.result.DNSLookup = span(t.dialStart, t.dnsLookupDone)
-	ws.result.TCPConnection = span(t.dnsLookupDone, t.tcpConnected)
+	ws.result.TCPConnection = span(t.tcpStart, t.tcpConnected)
 	if t.tlsHandshakeDone.IsZero() {
 		ws.result.TLSHandshake = 0
 		ws.result.WSHandshake = span(t.tcpConnected, t.wsHandshakeDone)
@@ -1288,15 +1290,33 @@ func dialWithAddresses(
 	wrap func(net.Conn) (net.Conn, error),
 	capture func(net.Conn),
 ) (net.Conn, error) {
+	// The addresses are tried in order, so one budget covers them all: each attempt gets an
+	// even share of what remains, the way net.Dialer splits its own deadline. A blackholed
+	// first address (say, unreachable IPv6 sorted first) then cannot starve the rest.
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+
 	var dialErr error
-	for _, ip := range target.addrs {
-		dialer := &net.Dialer{Timeout: timeout}
-		netConn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip, target.port))
+	for i, ip := range target.addrs {
+		start := time.Now()
+		attemptDeadline, err := partialDeadline(start, deadline, len(target.addrs)-i)
+		if err != nil {
+			if dialErr == nil {
+				dialErr = err
+			}
+			break
+		}
+		attemptCtx, cancel := context.WithDeadline(ctx, attemptDeadline)
+		netConn, err := dialContext(attemptCtx, network, net.JoinHostPort(ip, target.port))
+		cancel()
 		if err != nil {
 			dialErr = err
 			continue
 		}
 
+		timings.tcpStart = start
 		timings.tcpConnected = time.Now()
 		// Record the actually-connected address. Overwritten per attempt so the value
 		// reflects the IP whose connection is ultimately returned.
@@ -1327,6 +1347,30 @@ func dialWithAddresses(
 	}
 
 	return nil, fmt.Errorf("no addresses found for %s", target.host)
+}
+
+// minDialAttempt is the shortest share of the dial budget an attempt is given while more
+// addresses remain; below it, an attempt gets everything that is left.
+const minDialAttempt = 2 * time.Second
+
+// dialContext dials one address; a variable so tests can simulate an unreachable peer.
+var dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
+// partialDeadline returns the deadline for one dial attempt, given the overall deadline
+// and the number of addresses (including this one) still to try.
+func partialDeadline(now, deadline time.Time, addrsLeft int) (time.Time, error) {
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		return time.Time{}, os.ErrDeadlineExceeded
+	}
+	share := remaining / time.Duration(addrsLeft)
+	if share < minDialAttempt {
+		share = min(minDialAttempt, remaining)
+	}
+	return now.Add(share), nil
 }
 
 // durationSinceDial returns the duration since the dial started.

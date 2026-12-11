@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -1999,6 +2000,97 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	require.NoError(t, err)
 
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+// stubDial replaces dialContext for the test: dials to blackhole hang until their context
+// ends, and any other address connects at once over an in-memory pipe.
+func stubDial(t *testing.T, blackhole string) {
+	t.Helper()
+	orig := dialContext
+	var peers []net.Conn
+	t.Cleanup(func() {
+		dialContext = orig
+		for _, p := range peers {
+			_ = p.Close()
+		}
+	})
+	dialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, blackhole+":") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		c, peer := net.Pipe()
+		peers = append(peers, peer)
+		return c, nil
+	}
+}
+
+// TestDialWithAddressesSplitsTimeout dials a host whose first addresses never answer. The
+// dial budget is split across the attempts, so a later, reachable address is still tried
+// within the overall timeout, and TCPConnection times only the attempt that connected.
+func TestDialWithAddressesSplitsTimeout(t *testing.T) {
+	const blackhole = "192.0.2.1" // TEST-NET-1; the fake dialer never answers it
+	tests := []struct {
+		name    string
+		addrs   []string
+		timeout time.Duration
+		wantErr bool
+		// wantStart is when the attempt that connected started, which (with an instant
+		// connect) is also when the dial returns.
+		wantStart time.Duration
+	}{
+		{
+			name:      "second address reached",
+			addrs:     []string{blackhole, "127.0.0.1"},
+			timeout:   10 * time.Second,
+			wantStart: 5 * time.Second,
+		},
+		{
+			name:      "third address reached",
+			addrs:     []string{blackhole, blackhole, "127.0.0.1"},
+			timeout:   9 * time.Second,
+			wantStart: 6 * time.Second,
+		},
+		{
+			name:      "short share raised to floor",
+			addrs:     []string{blackhole, "127.0.0.1"},
+			timeout:   3 * time.Second,
+			wantStart: 2 * time.Second,
+		},
+		{
+			name:      "all unreachable",
+			addrs:     []string{blackhole, blackhole},
+			timeout:   4 * time.Second,
+			wantErr:   true,
+			wantStart: 4 * time.Second, // the budget ends the dial
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stubDial(t, blackhole)
+				timings := &wsTimings{}
+				result := &Result{}
+				target := dialTarget{host: "example.test", port: "80", addrs: tc.addrs}
+				begin := time.Now()
+				conn, err := dialWithAddresses(
+					t.Context(), "tcp", target, tc.timeout, timings, result, nil, nil)
+				elapsed := time.Since(begin)
+				assert.LessOrEqual(t, elapsed, tc.timeout, "dial overran its timeout")
+				assert.Equal(t, tc.wantStart, elapsed)
+				if tc.wantErr {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				require.NoError(t, conn.Close())
+				assert.Equal(t, []string{"127.0.0.1"}, result.IPs)
+				assert.Equal(t, tc.wantStart, timings.tcpStart.Sub(begin))
+				assert.Equal(t, timings.tcpStart, timings.tcpConnected,
+					"TCPConnection must exclude the failed attempts")
+			})
+		})
+	}
 }
 
 // newTLSEchoServer starts an HTTPS echo server using the in-test self-signed cert.

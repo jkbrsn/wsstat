@@ -65,8 +65,11 @@ type Result struct {
 	SubscriptionLastEvent  time.Duration                // Time until last subscription event
 
 	// Duration of each phase of the connection
-	DNSLookup     time.Duration // Time to resolve DNS
-	TCPConnection time.Duration // TCP connection establishment time
+	DNSLookup time.Duration // Time to resolve DNS
+	// TCPConnection is the connect time of the address that was used. When the host resolves
+	// to several addresses, attempts that failed before it are excluded here but included in
+	// the cumulative TCPConnected.
+	TCPConnection time.Duration
 	TLSHandshake  time.Duration // Time to perform TLS handshake
 	WSHandshake   time.Duration // Time to perform WebSocket handshake
 
