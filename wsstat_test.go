@@ -2010,12 +2010,14 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
-// stubDial replaces dialContext for the test: dials to blackhole hang until their context
-// ends, and any other address connects at once over an in-memory pipe.
-func stubDial(t *testing.T, blackhole string) {
+// stubDial replaces dialContext for the test: dials to TEST-NET-1 (192.0.2.0/24) hang until
+// their context ends, and any other address connects at once over an in-memory pipe. It
+// returns the addresses dialed, in order.
+func stubDial(t *testing.T) *[]string {
 	t.Helper()
 	orig := dialContext
 	var peers []net.Conn
+	var dialed []string
 	t.Cleanup(func() {
 		dialContext = orig
 		for _, p := range peers {
@@ -2023,77 +2025,115 @@ func stubDial(t *testing.T, blackhole string) {
 		}
 	})
 	dialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-		if strings.HasPrefix(addr, blackhole+":") {
+		dialed = append(dialed, addr)
+		if strings.HasPrefix(addr, "192.0.2.") {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("dial %s: %w", addr, ctx.Err())
 		}
 		c, peer := net.Pipe()
 		peers = append(peers, peer)
 		return c, nil
 	}
+	return &dialed
 }
 
 // TestDialWithAddressesSplitsTimeout dials a host whose first addresses never answer. The
-// dial budget is split across the attempts, so a later, reachable address is still tried
-// within the overall timeout, and TCPConnection times only the attempt that connected.
+// dial budget, counted from the start of the request, is split across the attempts, so a
+// later, reachable address is still tried within the overall timeout, and TCPConnection
+// times only the attempt that connected.
 func TestDialWithAddressesSplitsTimeout(t *testing.T) {
-	const blackhole = "192.0.2.1" // TEST-NET-1; the fake dialer never answers it
+	const good = "127.0.0.1"
 	tests := []struct {
 		name    string
 		addrs   []string
 		timeout time.Duration
-		wantErr bool
-		// wantStart is when the attempt that connected started, which (with an instant
-		// connect) is also when the dial returns.
-		wantStart time.Duration
+		spent   time.Duration // time since the request started, before the dial
+		wantErr string        // substring of the expected error; "" for success
+		// wantElapsed is when the dial returns; on success, also when the attempt that
+		// connected started (its connect is instant).
+		wantElapsed  time.Duration
+		wantAttempts int
 	}{
 		{
-			name:      "second address reached",
-			addrs:     []string{blackhole, "127.0.0.1"},
-			timeout:   10 * time.Second,
-			wantStart: 5 * time.Second,
+			name:        "second address reached",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     10 * time.Second,
+			wantElapsed: 5 * time.Second, wantAttempts: 2,
 		},
 		{
-			name:      "third address reached",
-			addrs:     []string{blackhole, blackhole, "127.0.0.1"},
-			timeout:   9 * time.Second,
-			wantStart: 6 * time.Second,
+			name:        "third address reached",
+			addrs:       []string{"192.0.2.1", "192.0.2.2", good},
+			timeout:     9 * time.Second,
+			wantElapsed: 6 * time.Second, wantAttempts: 3,
 		},
 		{
-			name:      "short share raised to floor",
-			addrs:     []string{blackhole, "127.0.0.1"},
-			timeout:   3 * time.Second,
-			wantStart: 2 * time.Second,
+			name:        "short share raised to floor",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     3 * time.Second,
+			wantElapsed: 2 * time.Second, wantAttempts: 2,
 		},
 		{
-			name:      "all unreachable",
-			addrs:     []string{blackhole, blackhole},
-			timeout:   4 * time.Second,
-			wantErr:   true,
-			wantStart: 4 * time.Second, // the budget ends the dial
+			name:        "single address gets the whole budget",
+			addrs:       []string{"192.0.2.1"},
+			timeout:     4 * time.Second,
+			wantErr:     "192.0.2.1",
+			wantElapsed: 4 * time.Second, wantAttempts: 1,
+		},
+		{
+			name:        "all unreachable",
+			addrs:       []string{"192.0.2.1", "192.0.2.2"},
+			timeout:     4 * time.Second,
+			wantErr:     "192.0.2.2",
+			wantElapsed: 4 * time.Second, wantAttempts: 2,
+		},
+		{
+			// Shares of 2s (the floor) and 1s use up the budget; the third address is
+			// never dialed and the second attempt's error is returned.
+			name:        "spent budget skips the rest",
+			addrs:       []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"},
+			timeout:     3 * time.Second,
+			wantErr:     "192.0.2.2",
+			wantElapsed: 3 * time.Second, wantAttempts: 2,
+		},
+		{
+			name:        "budget counts from request start",
+			addrs:       []string{"192.0.2.1", good},
+			timeout:     10 * time.Second,
+			spent:       3 * time.Second,
+			wantElapsed: 3500 * time.Millisecond, wantAttempts: 2,
+		},
+		{
+			name:        "budget spent before dialing",
+			addrs:       []string{good},
+			timeout:     4 * time.Second,
+			spent:       5 * time.Second,
+			wantErr:     "dial tcp",
+			wantElapsed: 0, wantAttempts: 0,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				stubDial(t, blackhole)
-				timings := &wsTimings{}
+				dialed := stubDial(t)
+				begin := time.Now()
+				timings := &wsTimings{dialStart: begin.Add(-tc.spent)}
 				result := &Result{}
 				target := dialTarget{host: "example.test", port: "80", addrs: tc.addrs}
-				begin := time.Now()
 				conn, err := dialWithAddresses(
 					t.Context(), "tcp", target, tc.timeout, timings, result, nil, nil)
 				elapsed := time.Since(begin)
-				assert.LessOrEqual(t, elapsed, tc.timeout, "dial overran its timeout")
-				assert.Equal(t, tc.wantStart, elapsed)
-				if tc.wantErr {
+				assert.Equal(t, tc.wantElapsed, elapsed)
+				assert.Len(t, *dialed, tc.wantAttempts)
+				if tc.wantErr != "" {
 					require.Error(t, err)
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+					assert.Contains(t, err.Error(), tc.wantErr)
 					return
 				}
 				require.NoError(t, err)
 				require.NoError(t, conn.Close())
-				assert.Equal(t, []string{"127.0.0.1"}, result.IPs)
-				assert.Equal(t, tc.wantStart, timings.tcpStart.Sub(begin))
+				assert.Equal(t, []string{good}, result.IPs)
+				assert.Equal(t, tc.wantElapsed, timings.tcpStart.Sub(begin))
 				assert.Equal(t, timings.tcpStart, timings.tcpConnected,
 					"TCPConnection must exclude the failed attempts")
 			})

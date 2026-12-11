@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1292,8 +1291,15 @@ func dialWithAddresses(
 ) (net.Conn, error) {
 	// The addresses are tried in order, so one budget covers them all: each attempt gets an
 	// even share of what remains, the way net.Dialer splits its own deadline. A blackholed
-	// first address (say, unreachable IPv6 sorted first) then cannot starve the rest.
-	deadline := time.Now().Add(timeout)
+	// first address (say, unreachable IPv6 sorted first) then cannot starve the rest. The
+	// budget runs from the start of the request, as the http.Client timeout that ends the
+	// handshake does: net/http detaches the dial context from the request, so ctx carries
+	// no deadline on that path. A direct caller's ctx deadline still clamps it.
+	begin := timings.dialStart
+	if begin.IsZero() {
+		begin = time.Now()
+	}
+	deadline := begin.Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
@@ -1301,10 +1307,12 @@ func dialWithAddresses(
 	var dialErr error
 	for i, ip := range target.addrs {
 		start := time.Now()
-		attemptDeadline, err := partialDeadline(start, deadline, len(target.addrs)-i)
-		if err != nil {
+		attemptDeadline, ok := partialDeadline(start, deadline, len(target.addrs)-i)
+		if !ok {
+			// Budget spent: report the last attempt's failure, or a dial timeout (shaped
+			// like net's own, so errors.Is(err, context.DeadlineExceeded) holds) if none ran.
 			if dialErr == nil {
-				dialErr = err
+				dialErr = &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
 			}
 			break
 		}
@@ -1360,17 +1368,18 @@ var dialContext = func(ctx context.Context, network, addr string) (net.Conn, err
 }
 
 // partialDeadline returns the deadline for one dial attempt, given the overall deadline
-// and the number of addresses (including this one) still to try.
-func partialDeadline(now, deadline time.Time, addrsLeft int) (time.Time, error) {
+// and the number of addresses (including this one) still to try. It reports false once the
+// overall deadline has passed.
+func partialDeadline(now, deadline time.Time, addrsLeft int) (time.Time, bool) {
 	remaining := deadline.Sub(now)
 	if remaining <= 0 {
-		return time.Time{}, os.ErrDeadlineExceeded
+		return time.Time{}, false
 	}
 	share := remaining / time.Duration(addrsLeft)
 	if share < minDialAttempt {
 		share = min(minDialAttempt, remaining)
 	}
-	return now.Add(share), nil
+	return now.Add(share), true
 }
 
 // durationSinceDial returns the duration since the dial started.
