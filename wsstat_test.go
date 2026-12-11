@@ -1058,6 +1058,24 @@ func TestSubscriptionInternalTeardownReportsError(t *testing.T) {
 	})
 }
 
+// TestSubscriptionServerCloseReportsError pins that a server-initiated close keeps its
+// close error in the stats: only a caller's Close reports nil.
+func TestSubscriptionServerCloseReportsError(t *testing.T) {
+	for i := range 20 {
+		target := subscribeOnceServer(t, 3)
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("s")})
+		require.NoError(t, err)
+		<-sub.Done()
+		ws.Close()
+
+		stats := ws.ExtractResult().Subscriptions[sub.ID]
+		assert.Equal(t, int(websocket.StatusNormalClosure), CloseStatus(stats.Error),
+			"iteration %d", i)
+	}
+}
+
 // TestSubscriptionCloseReportsNilError pins the meaning of a Close-initiated end: like Cancel,
 // it reports a nil Error. Close used to race three finalizers (the context watcher with nil,
 // Close's own loop with context.Canceled, and the read pump with the close-echo CloseError),
@@ -1125,7 +1143,6 @@ func TestReadAfterClose(t *testing.T) {
 	require.ErrorIs(t, err, ErrClosed)
 }
 
-// TestOperationsBeforeDial verifies the not-established sentinel on a fresh, undialed instance.
 // TestExtractResultWithoutDial verifies that a phase with an unset start or end stamp reports
 // 0: before any dial every duration is 0, and after a failed dial no phase is negative or
 // measured from the zero time (which used to surface as a TotalTime of about 56 years).
@@ -1179,6 +1196,7 @@ func TestExtractResultWithoutDial(t *testing.T) {
 	}
 }
 
+// TestOperationsBeforeDial verifies the not-established sentinel on a fresh, undialed instance.
 func TestOperationsBeforeDial(t *testing.T) {
 	ws := New()
 	defer ws.Close()
