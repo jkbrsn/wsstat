@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -121,6 +122,116 @@ func TestRunStreamEndContract(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.errText)
+		})
+	}
+}
+
+// countRecords counts the NDJSON records of each type in out.
+func countRecords(t *testing.T, out string) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	for line := range strings.Lines(out) {
+		var rec struct {
+			Type string `json:"type"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &rec), "line %q", line)
+		counts[rec.Type]++
+	}
+	return counts
+}
+
+// TestRunMeasureExitCodes runs the measure path end-to-end against a live echo server and
+// checks the exit code and what reaches stdout in each output mode.
+func TestRunMeasureExitCodes(t *testing.T) {
+	url := checkEchoServer(t, nil)
+	cases := []struct {
+		name  string
+		args  []string
+		code  int
+		check func(t *testing.T, out string)
+	}{
+		{"ping measure exits 0", []string{"--color", "never", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Contains(t, out, "Total")
+			}},
+		{"text echo exits 0", []string{"-t", "hello", "--color", "never", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Contains(t, out, "Response:")
+				assert.Contains(t, out, "hello")
+			}},
+		{"json emits timing and response", []string{"-o", "json", "-t", "hello", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Equal(t, map[string]int{"timing": 1, "response": 1}, countRecords(t, out))
+			}},
+		{"raw emits the payload only", []string{"-o", "raw", "-t", "hello", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Equal(t, "hello", out)
+			}},
+		{"unreachable exits 1", []string{"--timeout", "500ms", "ws://127.0.0.1:1"}, exitRuntime,
+			nil},
+		{"bad count exits 2", []string{"-c", "0", url}, exitUsage, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, _ := runCaptured(t, runMeasure, tc.args)
+			assert.Equal(t, tc.code, code)
+			if tc.check != nil {
+				tc.check(t, out)
+			}
+		})
+	}
+}
+
+// TestRunStreamExitCodes runs the stream path end-to-end against a live echo server, which
+// answers each sent frame once, and checks the exit code and stdout in each output mode.
+func TestRunStreamExitCodes(t *testing.T) {
+	url := checkEchoServer(t, nil)
+	cases := []struct {
+		name  string
+		args  []string
+		code  int
+		check func(t *testing.T, out string)
+	}{
+		{"count reached exits 0", []string{"-c", "1", "-t", "hi", "--color", "never", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Contains(t, out, "Streaming subscription events")
+				assert.Contains(t, out, "] hi\n")
+				assert.Contains(t, out, "Subscription summary")
+			}},
+		{"once exits 0", []string{"--once", "-o", "raw", "-t", "hi", url}, 0,
+			func(t *testing.T, out string) {
+				assert.Equal(t, "hi", out)
+			}},
+		{"repeated -t sends in order", []string{
+			"-c", "2", "-o", "raw", "-t", "a", "-t", "b", "--send-delay", "10ms", url,
+		}, 0, func(t *testing.T, out string) {
+			assert.Equal(t, "ab", out)
+		}},
+		{"json emits message and summary", []string{"-c", "1", "-o", "json", "-t", "hi", url}, 0,
+			func(t *testing.T, out string) {
+				want := map[string]int{"subscription_message": 1, "subscription_summary": 1}
+				assert.Equal(t, want, countRecords(t, out))
+			}},
+		{"summary interval adds periodic summaries", []string{
+			"-c", "2", "-o", "json", "-t", "a", "-t", "b", "--send-delay", "300ms",
+			"--summary-interval", "50ms", url,
+		}, 0, func(t *testing.T, out string) {
+			counts := countRecords(t, out)
+			assert.Equal(t, 2, counts["subscription_message"])
+			assert.GreaterOrEqual(t, counts["subscription_summary"], 3,
+				"periodic summaries while waiting for the second frame, plus the final one")
+		}},
+		{"unreachable exits 1", []string{"--timeout", "500ms", "ws://127.0.0.1:1"}, exitRuntime,
+			nil},
+		{"negative count exits 2", []string{"-c", "-1", url}, exitUsage, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, _ := runCaptured(t, runStream, tc.args)
+			assert.Equal(t, tc.code, code)
+			if tc.check != nil {
+				tc.check(t, out)
+			}
 		})
 	}
 }
