@@ -774,3 +774,34 @@ func TestStreamSubscriptionOnce(t *testing.T) {
 		assert.Equal(t, "a\n", run(t, true))
 	})
 }
+
+// TestFinishSubscriptionWriteError pins that a write failure while draining buffered frames is
+// reported once: finishSubscription stops there instead of also printing the summary, whose
+// write would fail with the same recorded error.
+func TestFinishSubscriptionWriteError(t *testing.T) {
+	t.Parallel()
+	for _, out := range []Output{OutputText, OutputJSON} {
+		t.Run(string(out), func(t *testing.T) {
+			t.Parallel()
+			target := newBurstCloseServer(t, []string{"a", "b"})
+			c := NewClient(WithMode(ModeStream), WithOutput(out),
+				WithTextMessages([]string{"start"}), WithStdout(failWriter{}))
+			require.NoError(t, c.Validate())
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			wsClient, subscription, err := c.openSubscription(ctx, target)
+			require.NoError(t, err)
+			defer wsClient.Close()
+			select {
+			case <-subscription.Done():
+			case <-ctx.Done():
+				t.Fatal("subscription did not finalize before timeout")
+			}
+
+			err = c.finishSubscription(ctx, wsClient, subscription, target, 0, 0)
+			require.ErrorIs(t, err, errWriteFailed)
+			assert.Equal(t, 1, strings.Count(err.Error(), errWriteFailed.Error()), err.Error())
+		})
+	}
+}

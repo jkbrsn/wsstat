@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -164,8 +163,9 @@ func (c *Client) runSubscriptionLoop(
 // finishSubscription drains whatever is still buffered behind the subscription's close, then
 // reports the summary. The core closes the update buffer before closing Done, so Done and
 // Updates go ready together and the loop can observe Done with frames still queued; without the
-// drain those frames are lost from both stdout and the --file capture. Unless the caller
-// interrupted the run, a stream that ended short or on an abnormal close is an error.
+// drain those frames are lost from both stdout and the --file capture. A drain error ends the
+// run without a summary, as an emit error does in the main loop. Unless the caller interrupted
+// the run, a stream that ended short or on an abnormal close is an error.
 func (c *Client) finishSubscription(
 	ctx context.Context,
 	wsClient *wsstat.WSStat,
@@ -174,8 +174,11 @@ func (c *Client) finishSubscription(
 	from, limit int,
 ) error {
 	got, err := c.drainSubscription(subscription, from, limit)
+	if err != nil {
+		return err
+	}
 	result := wsClient.ExtractResult()
-	if err := errors.Join(err, c.handleSubscriptionTick(target, result)); err != nil {
+	if err := c.handleSubscriptionTick(target, result); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
