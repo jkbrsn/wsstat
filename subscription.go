@@ -1,6 +1,7 @@
 package wsstat
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -416,7 +417,13 @@ func (ws *WSStat) dispatchIncoming(read *wsRead) bool {
 			continue
 		}
 
-		payload := append([]byte(nil), read.data...)
+		// coder/websocket's Read returns a fresh slice per frame and nothing else keeps
+		// read.data once a subscription claims it, so the sole subscriber can own it. Clone
+		// only when several subscriptions could each receive the same frame.
+		payload := read.data
+		if !deliverAll {
+			payload = bytes.Clone(read.data)
+		}
 		envelope := SubscriptionMessage{
 			MessageType: read.messageType,
 			Data:        payload,
