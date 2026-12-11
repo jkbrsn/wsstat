@@ -149,7 +149,7 @@ func TestRunPingCountReached(t *testing.T) {
 	c := &Client{count: 3, mode: ModePing, interval: 10 * time.Millisecond}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var report *PingReport
@@ -175,7 +175,7 @@ func TestRunPingContextCancelPrintsSummary(t *testing.T) {
 	c := &Client{count: 0, mode: ModePing, interval: 15 * time.Millisecond}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		time.Sleep(120 * time.Millisecond)
 		cancel()
@@ -205,7 +205,7 @@ func TestRunPingSurvivesChattyPeer(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	var report *PingReport
@@ -235,7 +235,7 @@ func TestRunPingCancelInterruptsBlockedPing(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		time.Sleep(80 * time.Millisecond)
 		cancel()
@@ -263,7 +263,7 @@ func TestRunPingConnectionDeath(t *testing.T) {
 	c := &Client{count: 0, mode: ModePing, interval: 15 * time.Millisecond, timeout: time.Second}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var report *PingReport
@@ -294,7 +294,7 @@ func TestRunPingZeroPongs(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var report *PingReport
@@ -331,7 +331,7 @@ func TestRunPingTimeoutIsSurvivable(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var report *PingReport
@@ -355,7 +355,7 @@ func TestRunPingTinyIntervalStaysSequential(t *testing.T) {
 	c := &Client{count: 5, mode: ModePing, interval: minPingInterval}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var report *PingReport

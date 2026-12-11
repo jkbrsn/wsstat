@@ -40,7 +40,7 @@ func TestCloseStatus(t *testing.T) {
 
 	ws := New(WithTimeout(2 * time.Second))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	_, _, readErr := ws.ReadMessage()
 	require.Error(t, readErr)
@@ -79,7 +79,7 @@ func TestCloseEchoNotFabricatedOnReadTimeout(t *testing.T) {
 		WithCloseGrace(800*time.Millisecond),
 		WithDiscardReads(),
 	)
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Let the read pump enter its bounded read before the close begins, so the read bound is
 	// in flight during the closing handshake — the window where it used to kill the conn.
 	time.Sleep(50 * time.Millisecond)
@@ -118,7 +118,7 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 		WithCloseGrace(500*time.Millisecond),
 		WithDiscardReads(),
 	)
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Do not close; the bounded read times out and the pump tears down on its own.
 	time.Sleep(900 * time.Millisecond)
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(), "no close frame was ever read")
@@ -132,7 +132,7 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 // the read pump.
 func TestReceivedCloseStatus(t *testing.T) {
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(), "no close frame read yet")
 
 	go func() {
@@ -190,7 +190,7 @@ func TestReceivedCloseStatusSwallowedEcho(t *testing.T) {
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Let the pump drain the flood into the channel until it blocks on the full buffer,
 	// releasing coder's read mutex to the close handshake.
 	time.Sleep(200 * time.Millisecond)
@@ -203,7 +203,7 @@ func TestReceivedCloseStatusSwallowedEcho(t *testing.T) {
 // reads back a single reassembled echo.
 func TestWriteMessageFragmented(t *testing.T) {
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	defer ws.Close()
 
 	fragments := [][]byte{[]byte("frag-one|"), []byte("frag-two|"), []byte("frag-three")}
@@ -246,7 +246,7 @@ func TestCloseWith(t *testing.T) {
 
 		target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 		require.NoError(t, ws.CloseWith(int(websocket.StatusGoingAway), "bye"))
 
 		select {
@@ -262,7 +262,7 @@ func TestCloseWith(t *testing.T) {
 
 	t.Run("rejects invalid code", func(t *testing.T) {
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		defer ws.Close()
 		assert.Error(t, ws.CloseWith(999, ""))
 		assert.Error(t, ws.CloseWith(int(websocket.StatusAbnormalClosure), "")) // 1006, local-only
@@ -270,14 +270,14 @@ func TestCloseWith(t *testing.T) {
 
 	t.Run("rejects over-long reason", func(t *testing.T) {
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		defer ws.Close()
 		assert.Error(t, ws.CloseWith(int(websocket.StatusNormalClosure), strings.Repeat("x", 124)))
 	})
 
 	t.Run("returns ErrClosed after close", func(t *testing.T) {
 		ws := New()
-		require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 		ws.Close()
 		assert.ErrorIs(t, ws.CloseWith(int(websocket.StatusNormalClosure), ""), ErrClosed)
 	})
@@ -335,7 +335,7 @@ func TestWriteMessageFragmentedFraming(t *testing.T) {
 	host := ln.Addr().String()
 	target := &url.URL{Scheme: "ws", Host: host}
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	defer ws.Close()
 
 	fragments := [][]byte{[]byte("aa"), []byte("bbb"), []byte("cccc")}

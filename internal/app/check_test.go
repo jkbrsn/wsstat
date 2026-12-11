@@ -171,7 +171,7 @@ func TestRunCheck(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			target := newCheckServer(t, tc.handler)
-			report, err := newCheckClient().RunCheck(context.Background(), target)
+			report, err := newCheckClient().RunCheck(t.Context(), target)
 			require.NoError(t, err)
 			require.Len(t, report.Entries, len(checkOrder))
 			if tc.assert != nil {
@@ -249,7 +249,7 @@ func TestRunCheckUnreachable(t *testing.T) {
 	require.NoError(t, err)
 	server.Close() // nothing listens on this port anymore
 
-	report, err := newCheckClient().RunCheck(context.Background(), target)
+	report, err := newCheckClient().RunCheck(t.Context(), target)
 	require.Error(t, err)
 	assert.Nil(t, report)
 	assert.Contains(t, err.Error(), "dialing")
@@ -262,7 +262,7 @@ func TestRunCheckUpgradeRefused(t *testing.T) {
 		http.Error(w, "no websockets here", http.StatusForbidden)
 	})
 
-	report, err := newCheckClient().RunCheck(context.Background(), target)
+	report, err := newCheckClient().RunCheck(t.Context(), target)
 	require.NoError(t, err)
 	require.Len(t, report.Entries, len(checkOrder))
 
@@ -296,7 +296,7 @@ func silentHandler(w http.ResponseWriter, r *http.Request) {
 // fragmented message fails behavior.fragmentation.
 func TestRunCheckNoPong(t *testing.T) {
 	target := newCheckServer(t, silentHandler)
-	report, err := newCheckClientFast().RunCheck(context.Background(), target)
+	report, err := newCheckClientFast().RunCheck(t.Context(), target)
 	require.NoError(t, err)
 
 	assert.Equal(t, CheckFail, entryByID(t, report, checkPingPong).Status)
@@ -342,7 +342,7 @@ func rejectDeflateHandler(w http.ResponseWriter, r *http.Request) {
 func TestRunCheckDeflateBranches(t *testing.T) {
 	t.Run("not negotiated passes", func(t *testing.T) {
 		target := newCheckServer(t, noDeflateHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkDeflate)
 		assert.Equal(t, CheckPass, e.Status)
@@ -351,7 +351,7 @@ func TestRunCheckDeflateBranches(t *testing.T) {
 
 	t.Run("rejected negotiation warns", func(t *testing.T) {
 		target := newCheckServer(t, rejectDeflateHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		assert.Equal(t, CheckWarn, entryByID(t, report, checkDeflate).Status)
 	})
@@ -386,14 +386,14 @@ func versionProbeErrorHandler(w http.ResponseWriter, r *http.Request) {
 func TestRunCheckVersionBranches(t *testing.T) {
 	t.Run("rejected without version header warns", func(t *testing.T) {
 		target := newCheckServer(t, versionNoHeaderHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		assert.Equal(t, CheckWarn, entryByID(t, report, checkVersionReject).Status)
 	})
 
 	t.Run("probe transport error warns", func(t *testing.T) {
 		target := newCheckServer(t, versionProbeErrorHandler)
-		report, err := newCheckClient().RunCheck(context.Background(), target)
+		report, err := newCheckClient().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkVersionReject)
 		assert.Equal(t, CheckWarn, e.Status)
@@ -414,7 +414,7 @@ func TestProbeVersionSendsHostOverride(t *testing.T) {
 	})
 
 	header := http.Header{"Host": {"vhost.example"}}
-	status, _, err := newCheckClient().probeVersion(context.Background(), target, header)
+	status, _, err := newCheckClient().probeVersion(t.Context(), target, header)
 	require.NoError(t, err)
 
 	assert.Equal(t, http.StatusUpgradeRequired, status)
@@ -489,7 +489,7 @@ func closeWrongCodeHandler(w http.ResponseWriter, r *http.Request) {
 func TestRunCheckCloseBranches(t *testing.T) {
 	t.Run("non-1000 registered code warns", func(t *testing.T) {
 		target := newCheckServer(t, closeWrongCodeHandler)
-		report, err := newCheckClientFast().RunCheck(context.Background(), target)
+		report, err := newCheckClientFast().RunCheck(t.Context(), target)
 		require.NoError(t, err)
 		e := entryByID(t, report, checkCloseEcho)
 		assert.Equal(t, CheckWarn, e.Status)
@@ -502,7 +502,7 @@ func TestRunCheckCloseBranches(t *testing.T) {
 		require.NoError(t, err)
 		server.Close() // nothing listens now
 		b := newCheckBuilder(u)
-		newCheckClient().checkCloseHandshake(context.Background(), u, nil, b)
+		newCheckClient().checkCloseHandshake(t.Context(), u, nil, b)
 		assert.Equal(t, CheckSkip, b.entries[checkCloseEcho].Status)
 	})
 }
@@ -519,7 +519,7 @@ func TestSubprotocolEchoDialBranches(t *testing.T) {
 		require.NoError(t, err)
 		server.Close() // nothing listens now
 		b := newCheckBuilder(u)
-		newCheckClient().checkSubprotocolEcho(context.Background(), u, nil, b)
+		newCheckClient().checkSubprotocolEcho(t.Context(), u, nil, b)
 		assert.Equal(t, CheckSkip, b.entries[checkSubprotoEcho].Status)
 	})
 
@@ -532,7 +532,7 @@ func TestSubprotocolEchoDialBranches(t *testing.T) {
 			coderEcho(w, r)
 		})
 		b := newCheckBuilder(target)
-		newCheckClient().checkSubprotocolEcho(context.Background(), target, nil, b)
+		newCheckClient().checkSubprotocolEcho(t.Context(), target, nil, b)
 		e := b.entries[checkSubprotoEcho]
 		assert.Equal(t, CheckWarn, e.Status)
 		assert.Contains(t, e.Detail, "handshake rejected")
@@ -548,7 +548,7 @@ func TestFragmentationDialFailureSkips(t *testing.T) {
 	require.NoError(t, err)
 	server.Close() // nothing listens now
 	b := newCheckBuilder(u)
-	newCheckClient().checkFragmentationTolerance(context.Background(), u, nil, b)
+	newCheckClient().checkFragmentationTolerance(t.Context(), u, nil, b)
 	e := b.entries[checkFragmentation]
 	assert.Equal(t, CheckSkip, e.Status)
 	assert.Contains(t, e.Detail, "handshake failed")
@@ -599,7 +599,7 @@ func TestRecordSubprotocolNone(t *testing.T) {
 // verdicts (which would trip the exit-3 CI gate) and records every check as skipped instead.
 func TestRunCheckCanceled(t *testing.T) {
 	target := newCheckServer(t, coderEcho)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	report, err := newCheckClient().RunCheck(ctx, target)
@@ -622,7 +622,7 @@ func TestCheckCancellationSkips(t *testing.T) {
 	target := newCheckServer(t, coderEcho)
 	header, err := parseHeaders(nil)
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	c := newCheckClient()

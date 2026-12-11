@@ -94,7 +94,7 @@ func TestStreamSubscriptionRecordsToSink(t *testing.T) {
 	require.NoError(t, c.Validate())
 	c.SetResponseSink(&buf)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	errCh := make(chan error, 1)

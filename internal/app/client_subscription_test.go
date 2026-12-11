@@ -108,7 +108,7 @@ func TestStreamSubscriptionRespectsCount(t *testing.T) {
 		quiet:        true,
 	}
 	require.NoError(t, c.Validate())
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	errCh := make(chan error, 1)
@@ -137,7 +137,7 @@ func TestStreamSubscriptionSendsMessagesInOrder(t *testing.T) {
 		quiet:        true,
 	}
 	require.NoError(t, c.Validate())
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	errCh := make(chan error, 1)
@@ -177,7 +177,7 @@ func TestStreamSubscriptionUnlimitedRequiresCancel(t *testing.T) {
 		quiet:        true,
 	}
 	require.NoError(t, c.Validate())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -273,7 +273,7 @@ func TestStreamSubscriptionRawIsByteClean(t *testing.T) {
 	}
 	require.NoError(t, c.Validate())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	output := captureStdoutFrom(t, func() error {
@@ -344,7 +344,7 @@ func TestStreamSubscriptionDrainsBufferOnServerClose(t *testing.T) {
 		buffer:       64,
 	}
 	require.NoError(t, c.Validate())
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	wsClient, subscription, err := c.openSubscription(ctx, target)
@@ -414,7 +414,7 @@ func TestOpenSubscription(t *testing.T) {
 
 	t.Run("successful connection", func(t *testing.T) {
 		client := NewClient(WithTextMessages([]string{"start"}))
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		ws, sub, err := client.openSubscription(ctx, server.wsURL)
@@ -432,7 +432,7 @@ func TestOpenSubscription(t *testing.T) {
 			WithTextMessages([]string{"start"}),
 			WithHeaders([]string{"X-Custom: value"}),
 		)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		ws, sub, err := client.openSubscription(ctx, server.wsURL)
@@ -450,7 +450,7 @@ func TestOpenSubscription(t *testing.T) {
 			WithTextMessages([]string{"start"}),
 			WithBuffer(100),
 		)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		ws, sub, err := client.openSubscription(ctx, server.wsURL)
