@@ -686,6 +686,95 @@ func TestSubscribeOnceReturnsFirstMessage(t *testing.T) {
 	assert.True(t, found, "expected archived subscription stats with one message")
 }
 
+// subscribeOnceServer accepts one connection, waits for the subscription's initial payload,
+// sends frames text frames, then closes normally.
+func subscribeOnceServer(t *testing.T, frames int) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		ctx := context.Background()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		for range frames {
+			if err := conn.Write(ctx, websocket.MessageText, []byte("frame")); err != nil {
+				return
+			}
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+	return u
+}
+
+// TestSubscribeOnceErrorPaths covers the non-happy outcomes of SubscribeOnce: a canceled
+// context, a server close before any frame (delivered as the close error), a decoder error,
+// and a frame that arrives just before the server closes (which must still be returned).
+func TestSubscribeOnceErrorPaths(t *testing.T) {
+	decodeErr := errors.New("decode failed")
+	tests := []struct {
+		name    string
+		frames  int
+		cancel  bool
+		decoder subscriptionDecoder
+		check   func(t *testing.T, msg SubscriptionMessage, err error)
+	}{
+		{
+			name: "canceled context", cancel: true,
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorIs(t, err, context.Canceled)
+			},
+		},
+		{
+			name: "server closes first",
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorContains(t, err, "received close frame")
+			},
+		},
+		{
+			name: "decoder error", frames: 1,
+			decoder: func(int, []byte) (any, error) { return nil, decodeErr },
+			check: func(t *testing.T, _ SubscriptionMessage, err error) {
+				require.ErrorIs(t, err, decodeErr)
+			},
+		},
+		{
+			name: "frame then close", frames: 1,
+			check: func(t *testing.T, msg SubscriptionMessage, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, "frame", string(msg.Data))
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Repeat to exercise the ready-at-once race between Updates and Done.
+			for range 10 {
+				ws := New()
+				u := subscribeOnceServer(t, tc.frames)
+				require.NoError(t, ws.DialContext(t.Context(), u, nil))
+				ctx, cancel := context.WithCancel(t.Context())
+				if tc.cancel {
+					cancel()
+				}
+				msg, err := ws.SubscribeOnce(ctx, SubscriptionOptions{
+					MessageType: TextMessage,
+					Payload:     []byte("init"),
+					decoder:     tc.decoder,
+				})
+				cancel()
+				ws.Close()
+				tc.check(t, msg, err)
+			}
+		})
+	}
+}
+
 func TestSubscriptionMatcherFallThrough(t *testing.T) {
 	ws := New()
 	defer ws.Close()

@@ -252,6 +252,12 @@ func (ws *WSStat) SubscribeOnce(
 	select {
 	case msg, ok = <-sub.Updates():
 	case <-sub.Done():
+		// finalize closes the buffer before done, so a frame delivered just before the
+		// subscription ended is still buffered; prefer it over the closed error.
+		select {
+		case msg, ok = <-sub.Updates():
+		default:
+		}
 	case <-ctxDone:
 	}
 	sub.Cancel()
