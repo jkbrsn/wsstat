@@ -35,7 +35,15 @@
           "properties": {
             "version": { "type": "string" },
             "cipher_suite": { "type": "string" },
-            "peer_certificates": { "type": "integer", "minimum": 0 }
+            "peer_certificates": { "type": "integer", "minimum": 0 },
+            "curve": {
+              "type": "string",
+              "description": "Negotiated key-exchange group (Go's tls.CurveID name, e.g. X25519MLKEM768); absent when the handshake used no (EC)DHE exchange."
+            },
+            "hello_retry_request": {
+              "type": "boolean",
+              "description": "True when the server sent a HelloRetryRequest, adding a round trip to the TLS handshake; absent when false."
+            }
           }
         },
         "proxy": {

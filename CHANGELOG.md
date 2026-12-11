@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `-v`/`-vv` and JSON output (`target.tls.curve`, `target.tls.hello_retry_request`) report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest; `%+v` on a `Result` prints both.
 - (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
 
 ### Changed

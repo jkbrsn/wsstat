@@ -34,6 +34,11 @@ it does not set `additionalProperties: false`, so output that has gained new opt
 fields still validates against the published `1.x` document. Validate the fields you
 depend on; do not assume the set is closed.
 
+Optional fields added within `1.0`:
+
+- `target.tls.curve`, `target.tls.hello_retry_request`: negotiated TLS key-exchange group and
+  whether the server sent a HelloRetryRequest.
+
 ### Timing precision
 
 `durations_ms` / `timeline_ms` values are **float milliseconds with microsecond

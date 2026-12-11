@@ -21,6 +21,7 @@ IP: 66.241.124.119
 Messages sent: 1
 WS version: 13
 TLS version: TLS 1.3
+TLS key exchange: X25519MLKEM768
 
   DNS Lookup    TCP Connection    TLS Handshake    WS Handshake    Message RTT
 |  1.541ms  |      287.437ms  |     321.186ms  |    730.487ms  |   518.387ms  |

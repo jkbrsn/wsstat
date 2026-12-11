@@ -3,12 +3,14 @@ package app
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jkbrsn/wsstat/v3"
 	"github.com/jkbrsn/wsstat/v3/internal/app/color"
 	"github.com/stretchr/testify/assert"
@@ -593,5 +595,56 @@ func TestProxyAnnotationInCheckReport(t *testing.T) {
 			return nil
 		})
 		assert.NotContains(t, output, "warning:")
+	})
+}
+
+// TestTLSKeyExchangeOutput dials a real TLS server and checks that the negotiated key-exchange
+// group and the HelloRetryRequest flag reach the JSON timing target and the -vv TLS block.
+func TestTLSKeyExchangeOutput(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		_ = conn.CloseRead(r.Context())
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	target, err := url.Parse("wss" + strings.TrimPrefix(srv.URL, "https"))
+	require.NoError(t, err)
+
+	client := NewClient(WithInsecure(true))
+	result, err := client.MeasureLatency(t.Context(), target)
+	require.NoError(t, err)
+	require.NotNil(t, result.Result.TLSState)
+
+	t.Run("json", func(t *testing.T) {
+		c := &Client{output: OutputJSON}
+		output := captureStdoutFrom(t, func() error {
+			return c.PrintTimingResults(target, result)
+		})
+		tlsInfo := asMap(t, asMap(t, decodeJSONLine(t, output)["target"])["tls"])
+		assert.NotEmpty(t, tlsInfo["curve"])
+		assert.NotContains(t, tlsInfo, "hello_retry_request", "omitted when false")
+	})
+
+	t.Run("text -vv", func(t *testing.T) {
+		c := &Client{verbosityLevel: 2}
+		output := captureStdoutFrom(t, func() error {
+			return c.PrintRequestDetails(result)
+		})
+		curve := result.Result.TLSState.CurveID.String()
+		assert.Contains(t, output, "Key Exchange: "+curve)
+		assert.Contains(t, output, "HelloRetryRequest: false")
+	})
+
+	t.Run("text -v", func(t *testing.T) {
+		c := &Client{verbosityLevel: 1}
+		output := captureStdoutFrom(t, func() error {
+			return c.PrintRequestDetails(result)
+		})
+		assert.Contains(t, output, "TLS key exchange: ")
+		assert.NotContains(t, output, "HelloRetryRequest")
 	})
 }

@@ -2030,6 +2030,8 @@ func TestDialTLS(t *testing.T) {
 	// Handshake state populated and phase timings ordered.
 	require.NotNil(t, res.TLSState)
 	assert.True(t, res.TLSState.HandshakeComplete)
+	assert.NotZero(t, res.TLSState.CurveID, "key exchange group negotiated")
+	assert.False(t, res.TLSState.HelloRetryRequest)
 	assert.Greater(t, res.TLSHandshake, time.Duration(0))
 	// TLSHandshakeDone is measured from dialStart, so it spans the handshake duration.
 	assert.GreaterOrEqual(t, res.TLSHandshakeDone, res.TLSHandshake)
@@ -2044,6 +2046,8 @@ func TestDialTLS(t *testing.T) {
 	// Verbose text output renders the TLS section.
 	out := fmt.Sprintf("%+v", res)
 	assert.Contains(t, out, "TLS handshake details")
+	assert.Contains(t, out, "Key Exchange: "+res.TLSState.CurveID.String())
+	assert.Contains(t, out, "HelloRetryRequest: false")
 	assert.Contains(t, out, "wsstat-test")
 }
 

@@ -176,6 +176,10 @@ func (r *Result) printTLSSectionIfPresent(s fmt.State) {
 	fmt.Fprint(s, "TLS handshake details\n")
 	fmt.Fprintf(s, "  Version: %s\n", tls.VersionName(r.TLSState.Version))
 	fmt.Fprintf(s, "  Cipher Suite: %s\n", tls.CipherSuiteName(r.TLSState.CipherSuite))
+	if r.TLSState.CurveID != 0 {
+		fmt.Fprintf(s, "  Key Exchange: %s\n", r.TLSState.CurveID)
+	}
+	fmt.Fprintf(s, "  HelloRetryRequest: %t\n", r.TLSState.HelloRetryRequest)
 	fmt.Fprintf(s, "  Server Name: %s\n", r.TLSState.ServerName)
 	fmt.Fprintf(s, "  Handshake Complete: %t\n", r.TLSState.HandshakeComplete)
 

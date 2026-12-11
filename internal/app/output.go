@@ -559,6 +559,13 @@ func (c *Client) printVerbose(result *wsstat.Result) {
 	if result.TLSState != nil {
 		fmt.Printf(printValueTemp,
 			c.colorizeOrange("TLS version"), tls.VersionName(result.TLSState.Version))
+		if result.TLSState.CurveID != 0 {
+			fmt.Printf(printValueTemp,
+				c.colorizeOrange("TLS key exchange"), result.TLSState.CurveID)
+		}
+		if result.TLSState.HelloRetryRequest {
+			fmt.Printf(printValueTemp, c.colorizeOrange("TLS HelloRetryRequest"), "yes")
+		}
 	}
 }
 
@@ -579,6 +586,12 @@ func (c *Client) printVVerbose(result *wsstat.Result) {
 			c.colorizeGreen("Version"), tls.VersionName(result.TLSState.Version))
 		fmt.Printf(printIndentedValueTemp,
 			c.colorizeGreen("Cipher Suite"), tls.CipherSuiteName(result.TLSState.CipherSuite))
+		if result.TLSState.CurveID != 0 {
+			fmt.Printf(printIndentedValueTemp,
+				c.colorizeGreen("Key Exchange"), result.TLSState.CurveID)
+		}
+		fmt.Printf("  %s: %t\n",
+			c.colorizeGreen("HelloRetryRequest"), result.TLSState.HelloRetryRequest)
 		for i, cert := range result.TLSState.PeerCertificates {
 			fmt.Printf("  %s: %d\n", c.colorizeGreen("Certificate"), i+1)
 			fmt.Printf("    Subject: %s\n", cert.Subject)
