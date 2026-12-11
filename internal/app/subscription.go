@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"time"
 
@@ -30,7 +29,7 @@ func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error
 		return err
 	}
 	if c.output == OutputText {
-		fmt.Println()
+		fmt.Fprintln(c.out())
 	}
 	return nil
 }
@@ -287,7 +286,7 @@ func (c *Client) printSubscriptionError(msg wsstat.SubscriptionMessage) error {
 		return nil
 	}
 	if c.output != OutputJSON {
-		fmt.Fprintf(os.Stderr, "subscription error: %v\n", msg.Err)
+		fmt.Fprintf(c.errOut(), "subscription error: %v\n", msg.Err)
 		return nil
 	}
 	rec := subscriptionErrorJSON{
@@ -407,8 +406,8 @@ func (c *Client) StreamSubscription(ctx context.Context, target *url.URL) error 
 			return err
 		}
 		if c.output == OutputText {
-			fmt.Println()
-			fmt.Println(c.colorizeOrange("Streaming subscription events"))
+			fmt.Fprintln(c.out())
+			fmt.Fprintln(c.out(), c.colorizeOrange("Streaming subscription events"))
 		}
 	}
 
@@ -441,7 +440,7 @@ func (c *Client) StreamSubscriptionOnce(ctx context.Context, target *url.URL) er
 	}
 
 	if c.output == OutputText {
-		fmt.Println()
+		fmt.Fprintln(c.out())
 	}
 	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
 }

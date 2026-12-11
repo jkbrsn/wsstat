@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -720,14 +721,13 @@ func TestStreamSubscriptionSummaryReportsDropped(t *testing.T) {
 // TestPrintSubscriptionStatsDroppedRows checks the per-id rows used for multi-subscription
 // results: a row carries its drop count only when frames were dropped.
 func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
-	out := captureStdoutFrom(t, func() error {
-		printSubscriptionStats(map[string]wsstat.SubscriptionStats{
-			"a": {MessageCount: 2, ByteCount: 10, Dropped: 3},
-			"b": {MessageCount: 1, ByteCount: 5},
-		})
-		return nil
+	t.Parallel()
+	var out bytes.Buffer
+	NewClient(WithStdout(&out)).printSubscriptionStats(map[string]wsstat.SubscriptionStats{
+		"a": {MessageCount: 2, ByteCount: 10, Dropped: 3},
+		"b": {MessageCount: 1, ByteCount: 5},
 	})
-	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out)
+	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out.String())
 }
 
 // TestStreamEndErr pins the stream end classification. Once the count is met the final error

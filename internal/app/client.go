@@ -90,6 +90,10 @@ type Client struct {
 	// Diagnostics
 	debug  bool      // emit core debug logs, independent of -v/-vv output verbosity
 	debugW io.Writer // destination for debug logs; nil uses os.Stderr
+
+	// Writers
+	stdout io.Writer // destination for run output; nil uses os.Stdout
+	stderr io.Writer // destination for diagnostics; nil uses os.Stderr
 }
 
 // Option configures a Client.
@@ -262,6 +266,37 @@ func WithDebug(enabled bool) Option {
 // WithDebugWriter sets the destination for debug logs (default os.Stderr). Mainly for tests.
 func WithDebugWriter(w io.Writer) Option {
 	return func(c *Client) { c.debugW = w }
+}
+
+// WithStdout sets the destination for run output (default os.Stdout). Color and --clip
+// detect a terminal only when w is a file.
+func WithStdout(w io.Writer) Option {
+	return func(c *Client) { c.stdout = w }
+}
+
+// WithStderr sets the destination for diagnostics such as per-frame subscription errors
+// (default os.Stderr).
+func WithStderr(w io.Writer) Option {
+	return func(c *Client) { c.stderr = w }
+}
+
+// stdoutW returns the configured output writer, defaulting to os.Stdout.
+func (c *Client) stdoutW() io.Writer {
+	if c.stdout == nil {
+		return os.Stdout
+	}
+	return c.stdout
+}
+
+// out returns the writer every output routine prints to.
+func (c *Client) out() io.Writer { return c.stdoutW() }
+
+// errOut returns the diagnostics writer, defaulting to os.Stderr.
+func (c *Client) errOut() io.Writer {
+	if c.stderr == nil {
+		return os.Stderr
+	}
+	return c.stderr
 }
 
 // Count returns the configured interaction count.

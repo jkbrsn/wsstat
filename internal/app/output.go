@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -93,7 +94,7 @@ func proxyWarning(proxy, caveat string) string {
 // warnings array carried by the JSON records.
 func (c *Client) printWarnings(warnings []string) {
 	for _, warn := range warnings {
-		fmt.Printf("%s %s\n", c.colorizeOrange("warning:"), warn)
+		fmt.Fprintf(c.out(), "%s %s\n", c.colorizeOrange("warning:"), warn)
 	}
 }
 
@@ -113,8 +114,18 @@ func (c *Client) colorEnabled() bool {
 		return false
 	}
 
-	fd := os.Stdout.Fd()
-	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
+	fd, ok := fdOf(c.stdoutW())
+	return ok && (isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd))
+}
+
+// fdOf returns the file descriptor behind w, when w is a file. Terminal detection (color,
+// --clip) only applies to file-backed output; any other writer is treated as not a terminal.
+func fdOf(w io.Writer) (uintptr, bool) {
+	f, ok := w.(interface{ Fd() uintptr })
+	if !ok {
+		return 0, false
+	}
+	return f.Fd(), true
 }
 
 // colorizeOrange returns the text with orange color applied if color output is enabled.
@@ -143,12 +154,12 @@ func (c *Client) colorizeRed(text string) string {
 }
 
 // printJSONLine prints a JSON line.
-func (*Client) printJSONLine(payload any) error {
+func (c *Client) printJSONLine(payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON output: %w", err)
 	}
-	if _, err := os.Stdout.Write(append(data, '\n')); err != nil {
+	if _, err := c.out().Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("failed to write JSON output: %w", err)
 	}
 	return nil
@@ -156,11 +167,12 @@ func (*Client) printJSONLine(payload any) error {
 
 // printSubscriptionMessage prints a subscription message.
 func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMessage) error {
+	w := c.out()
 	switch c.output {
 	case OutputJSON:
 		return c.printJSONLine(c.subscriptionMessageJSON(index, msg))
 	case OutputRaw:
-		return writeRaw(msg.Data)
+		return c.writeRaw(msg.Data)
 	}
 
 	payload := string(msg.Data)
@@ -171,7 +183,7 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 		if formatted, err := renderJSON(msg.Data, c.body == BodyCompact); err == nil {
 			body = formatted
 		}
-		fmt.Println(c.clipBody(body))
+		fmt.Fprintln(w, c.clipBody(body))
 		return nil
 	}
 
@@ -184,16 +196,16 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 				body = formatted
 			}
 			line := fmt.Sprintf("[%04d @ %s] %d bytes %s", index, timestamp, msg.Size, body)
-			fmt.Println(c.clipBody(line))
+			fmt.Fprintln(w, c.clipBody(line))
 			return nil
 		}
-		fmt.Printf("[%04d @ %s] %d bytes\n", index, timestamp, msg.Size)
+		fmt.Fprintf(w, "[%04d @ %s] %d bytes\n", index, timestamp, msg.Size)
 		if formatted, err := renderJSON(msg.Data, false); err == nil {
-			fmt.Println(c.clipBody(formatted))
+			fmt.Fprintln(w, c.clipBody(formatted))
 		} else {
-			fmt.Println(c.clipBody(payload))
+			fmt.Fprintln(w, c.clipBody(payload))
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 		return nil
 	}
 
@@ -202,22 +214,22 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 		body = formatted
 	}
 	line := fmt.Sprintf("[%04d @ %s] %s", index, timestamp, body)
-	fmt.Println(c.clipBody(line))
+	fmt.Fprintln(w, c.clipBody(line))
 	return nil
 }
 
 // truncMarker is appended to lines clipped to terminal width.
 const truncMarker = "..."
 
-// writeRaw writes payload bytes to stdout verbatim: no label, color, or trailing
+// writeRaw writes payload bytes to the output verbatim: no label, color, or trailing
 // newline. Used by the raw output contract in both measure and stream modes.
 //
 // Raw adds nothing, ever. Payloads may be binary frames, so any injected delimiter
 // (e.g. a per-frame newline) would corrupt them and is ambiguous for text payloads
 // that contain newlines. Stream frames are therefore concatenated undelimited; the
 // JSON output contract (one NDJSON envelope per frame) is the parseable path.
-func writeRaw(b []byte) error {
-	if _, err := os.Stdout.Write(b); err != nil {
+func (c *Client) writeRaw(b []byte) error {
+	if _, err := c.out().Write(b); err != nil {
 		return fmt.Errorf("failed to write raw output: %w", err)
 	}
 	return nil
@@ -239,7 +251,7 @@ func (c *Client) clipBodyWithPrefix(s string, prefixWidth int) string {
 	if !c.clip {
 		return s
 	}
-	width := terminalWidth()
+	width := c.terminalWidth()
 	if width <= 0 {
 		return s
 	}
@@ -256,10 +268,14 @@ func (c *Client) clipBodyWithPrefix(s string, prefixWidth int) string {
 	return strings.Join(lines, "\n")
 }
 
-// terminalWidth returns the column count of stdout, or 0 when stdout is not a
-// terminal or its size cannot be determined.
-func terminalWidth() int {
-	fd := int(os.Stdout.Fd())
+// terminalWidth returns the column count of the output, or 0 when the output is not
+// a terminal or its size cannot be determined.
+func (c *Client) terminalWidth() int {
+	f, ok := fdOf(c.stdoutW())
+	if !ok {
+		return 0
+	}
+	fd := int(f)
 	if !term.IsTerminal(fd) {
 		return 0
 	}
@@ -295,6 +311,7 @@ func clipToWidth(s string, width int) string {
 // under -v, the timing block's error; like the other text output, the plain text lines do not
 // report write failures.
 func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result) error {
+	w := c.out()
 	if c.output == OutputRaw {
 		// Raw emits payload bytes only; no summary chrome.
 		return nil
@@ -303,27 +320,27 @@ func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result
 		return c.printJSONLine(c.subscriptionSummaryJSON(target, result))
 	}
 
-	fmt.Println()
+	fmt.Fprintln(w)
 	// -v appends the timing block, which prints the same warnings itself; without it this is
 	// the only place a stream run can disclose that it was proxied.
 	if c.verbosityLevel < 1 {
 		c.printWarnings(resultWarnings(result))
 	}
-	fmt.Println(c.colorizeOrange("Subscription summary"))
+	fmt.Fprintln(w, c.colorizeOrange("Subscription summary"))
 	if result.SubscriptionFirstEvent > 0 {
-		fmt.Printf("  First event latency: %s\n", formatDuration(result.SubscriptionFirstEvent))
+		fmt.Fprintf(w, "  First event latency: %s\n", formatDuration(result.SubscriptionFirstEvent))
 	}
 	if result.SubscriptionLastEvent > 0 {
-		fmt.Printf("  Last event: %s since dial\n", formatElapsed(result.SubscriptionLastEvent))
+		fmt.Fprintf(w, "  Last event: %s since dial\n", formatElapsed(result.SubscriptionLastEvent))
 	}
-	fmt.Printf("  Total messages: %d\n", result.MessageCount)
+	fmt.Fprintf(w, "  Total messages: %d\n", result.MessageCount)
 	var totalBytes uint64
 	for _, stats := range result.Subscriptions {
 		totalBytes += stats.ByteCount
 	}
-	fmt.Printf("  Total bytes: %d\n", totalBytes)
+	fmt.Fprintf(w, "  Total bytes: %d\n", totalBytes)
 
-	printSubscriptionStats(result.Subscriptions)
+	c.printSubscriptionStats(result.Subscriptions)
 
 	if c.verbosityLevel >= 1 {
 		return c.PrintTimingResults(target, &MeasurementResult{Result: result})
@@ -334,17 +351,18 @@ func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result
 // printSubscriptionStats prints per-subscription stats. The CLI runs one subscription per
 // connection, so a single subscription is presented flat; per-id rows remain for library
 // results that carry several.
-func printSubscriptionStats(subs map[string]wsstat.SubscriptionStats) {
+func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats) {
+	w := c.out()
 	if len(subs) == 1 {
 		for _, stats := range subs {
 			if stats.MeanInterArrival > 0 {
-				fmt.Printf("  Mean gap: %s\n", formatDuration(stats.MeanInterArrival))
+				fmt.Fprintf(w, "  Mean gap: %s\n", formatDuration(stats.MeanInterArrival))
 			}
 			if stats.Dropped > 0 {
-				fmt.Printf("  Dropped (buffer full): %d\n", stats.Dropped)
+				fmt.Fprintf(w, "  Dropped (buffer full): %d\n", stats.Dropped)
 			}
 			if stats.Error != nil {
-				fmt.Printf("  Error: %v\n", stats.Error)
+				fmt.Fprintf(w, "  Error: %v\n", stats.Error)
 			}
 		}
 		return
@@ -356,17 +374,17 @@ func printSubscriptionStats(subs map[string]wsstat.SubscriptionStats) {
 	slices.Sort(ids)
 	for _, id := range ids {
 		stats := subs[id]
-		fmt.Printf("  %s: %d msgs, %d bytes", id, stats.MessageCount, stats.ByteCount)
+		fmt.Fprintf(w, "  %s: %d msgs, %d bytes", id, stats.MessageCount, stats.ByteCount)
 		if stats.MeanInterArrival > 0 {
-			fmt.Printf(", mean gap %s", formatDuration(stats.MeanInterArrival))
+			fmt.Fprintf(w, ", mean gap %s", formatDuration(stats.MeanInterArrival))
 		}
 		if stats.Dropped > 0 {
-			fmt.Printf(", %d dropped", stats.Dropped)
+			fmt.Fprintf(w, ", %d dropped", stats.Dropped)
 		}
 		if stats.Error != nil {
-			fmt.Printf(" (error: %v)", stats.Error)
+			fmt.Fprintf(w, " (error: %v)", stats.Error)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 }
 
@@ -391,7 +409,7 @@ func (c *Client) printPingHeader(target *url.URL, result *wsstat.Result) error {
 	if c.output != OutputText || c.quiet {
 		return nil
 	}
-	fmt.Printf("%s %s (%s)\n",
+	fmt.Fprintf(c.out(), "%s %s (%s)\n",
 		c.colorizeOrange("PING"), target.String(), dialTimingSummary(result))
 	// The header line is the dial breakdown, so it carries the same proxy caveat as measure
 	// mode's timings. The request-detail block below adds the Proxy line only under -v.
@@ -408,6 +426,7 @@ func (c *Client) printPingHeader(target *url.URL, result *wsstat.Result) error {
 func (c *Client) printPingReply(
 	seq int, rtt time.Duration, outcome pingOutcome, reason string,
 ) error {
+	w := c.out()
 	if c.output == OutputJSON {
 		return c.printJSONLine(c.pingReplyJSONFor(seq, rtt, outcome, reason))
 	}
@@ -416,11 +435,11 @@ func (c *Client) printPingReply(
 	}
 	switch outcome {
 	case pingPong:
-		fmt.Printf("%s seq=%d rtt=%s\n", c.colorizeGreen("pong:"), seq, formatDuration(rtt))
+		fmt.Fprintf(w, "%s seq=%d rtt=%s\n", c.colorizeGreen("pong:"), seq, formatDuration(rtt))
 	case pingTimeout:
-		fmt.Printf("%s seq=%d (%s)\n", c.colorizeOrange("timeout:"), seq, c.pingTimeout())
+		fmt.Fprintf(w, "%s seq=%d (%s)\n", c.colorizeOrange("timeout:"), seq, c.pingTimeout())
 	case pingDead:
-		fmt.Printf("%s seq=%d %s\n", c.colorizeRed("lost:"), seq, reason)
+		fmt.Fprintf(w, "%s seq=%d %s\n", c.colorizeRed("lost:"), seq, reason)
 	default:
 		// pingCanceled is handled before printing; nothing to render.
 	}
@@ -445,18 +464,19 @@ func (c *Client) colorizeLossPct(pct float64) string {
 // text prints a "STATS <url> (...)" line mirroring the PING header, omitting the rtt line
 // when no pong was received. Printed on every termination path, including under -q.
 func (c *Client) printPingSummary(report *PingReport) error {
+	w := c.out()
 	if c.output == OutputJSON {
 		return c.printJSONLine(c.pingSummaryJSONFor(report))
 	}
 	if c.output == OutputRaw {
 		return nil
 	}
-	fmt.Println()
-	fmt.Printf("%s %s (%d sent, %d received, %s loss)\n",
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "%s %s (%d sent, %d received, %s loss)\n",
 		c.colorizeOrange("STATS"), report.Target.String(),
 		report.Sent, report.Received, c.colorizeLossPct(report.LossPct()))
 	if report.Received > 0 {
-		fmt.Printf("rtt: min=%s avg=%s max=%s stddev=%s\n",
+		fmt.Fprintf(w, "rtt: min=%s avg=%s max=%s stddev=%s\n",
 			c.colorizeGreen(msString(report.Min)+msUnit),
 			c.colorizeGreen(msString(report.Avg)+msUnit),
 			c.colorizeGreen(msString(report.Max)+msUnit),
@@ -467,9 +487,10 @@ func (c *Client) printPingSummary(report *PingReport) error {
 
 // printTimingResultsBasic prints a concise timing summary used for verbosity level 0.
 func (c *Client) printTimingResultsBasic(result *wsstat.Result, count int) {
+	w := c.out()
 	const printValueTemp = "%s: %s\n"
 
-	fmt.Println()
+	fmt.Fprintln(w)
 	rttString := "Round-trip time"
 	if count > 1 {
 		rttString = "Mean round-trip time"
@@ -478,22 +499,23 @@ func (c *Client) printTimingResultsBasic(result *wsstat.Result, count int) {
 	if result.MessageCount > 1 {
 		msgCountString = "messages"
 	}
-	fmt.Printf(
+	fmt.Fprintf(w,
 		"%s: %s (%d %s)\n",
 		rttString,
 		c.colorizeOrange(msString(result.MessageRTT)+msUnit),
 		result.MessageCount,
 		msgCountString)
-	fmt.Printf(
+	fmt.Fprintf(w,
 		printValueTemp,
 		"Total time",
 		c.colorizeOrange(msString(result.TotalTime)+msUnit))
-	fmt.Println()
+	fmt.Fprintln(w)
 }
 
 // printTimingResultsTiered formats and prints the WebSocket statistics to the terminal
 // in a tiered fashion.
 func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, label string) {
+	w := c.out()
 	const wssPrintTemplate = `
   DNS Lookup    TCP Connection    TLS Handshake    WS Handshake    %-17s
 |%s  |      %s  |     %s  |    %s  |   %s  |
@@ -516,7 +538,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 
 	switch u.Scheme {
 	case "wss":
-		fmt.Fprintf(os.Stdout, wssPrintTemplate,
+		fmt.Fprintf(w, wssPrintTemplate,
 			label,
 			c.colorizeGreen(formatPadLeft(result.DNSLookup)),
 			c.colorizeGreen(formatPadLeft(result.TCPConnection)),
@@ -531,7 +553,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 		)
 	default:
 		// ws as default
-		fmt.Fprintf(os.Stdout, wsPrintTemplate,
+		fmt.Fprintf(w, wsPrintTemplate,
 			label,
 			c.colorizeGreen(formatPadLeft(result.DNSLookup)),
 			c.colorizeGreen(formatPadLeft(result.TCPConnection)),
@@ -543,79 +565,81 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 			c.colorizeOrange(formatPadRight(result.TotalTime)),
 		)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }
 
 // printVerbose prints the request details with verbosity level 1.
 func (c *Client) printVerbose(result *wsstat.Result) {
+	w := c.out()
 	const printValueTemp = "%s: %s\n"
 
-	fmt.Printf(printValueTemp, c.colorizeOrange("Target"), result.URL.Hostname())
+	fmt.Fprintf(w, printValueTemp, c.colorizeOrange("Target"), result.URL.Hostname())
 	for _, values := range result.IPs {
-		fmt.Printf(printValueTemp, c.colorizeOrange("IP"), values)
+		fmt.Fprintf(w, printValueTemp, c.colorizeOrange("IP"), values)
 	}
 	if result.Proxy != "" {
-		fmt.Printf(printValueTemp, c.colorizeOrange("Proxy"), result.Proxy)
+		fmt.Fprintf(w, printValueTemp, c.colorizeOrange("Proxy"), result.Proxy)
 	}
-	fmt.Printf("%s: %d\n", c.colorizeOrange("Messages sent"), result.MessageCount)
+	fmt.Fprintf(w, "%s: %d\n", c.colorizeOrange("Messages sent"), result.MessageCount)
 	for key, values := range result.RequestHeaders {
 		if key == "Sec-WebSocket-Version" {
-			fmt.Printf(printValueTemp,
+			fmt.Fprintf(w, printValueTemp,
 				c.colorizeOrange("WS version"), strings.Join(values, ", "))
 		}
 	}
 	if result.TLSState != nil {
-		fmt.Printf(printValueTemp,
+		fmt.Fprintf(w, printValueTemp,
 			c.colorizeOrange("TLS version"), tls.VersionName(result.TLSState.Version))
 		if result.TLSState.CurveID != 0 {
-			fmt.Printf(printValueTemp,
+			fmt.Fprintf(w, printValueTemp,
 				c.colorizeOrange("TLS key exchange"), result.TLSState.CurveID)
 		}
 		if result.TLSState.HelloRetryRequest {
-			fmt.Printf("%s: %t\n", c.colorizeOrange("HelloRetryRequest"), true)
+			fmt.Fprintf(w, "%s: %t\n", c.colorizeOrange("HelloRetryRequest"), true)
 		}
 	}
 }
 
 // printVVerbose prints the request details with verbosity level 2.
 func (c *Client) printVVerbose(result *wsstat.Result) {
+	w := c.out()
 	const printIndentedValueTemp = "  %s: %s\n"
 
-	fmt.Println(c.colorizeOrange("Target"))
-	fmt.Printf("  %s:  %s\n", c.colorizeGreen("URL"), result.URL.Hostname())
+	fmt.Fprintln(w, c.colorizeOrange("Target"))
+	fmt.Fprintf(w, "  %s:  %s\n", c.colorizeGreen("URL"), result.URL.Hostname())
 	for _, ip := range result.IPs {
-		fmt.Printf(printIndentedValueTemp, c.colorizeGreen("IP"), ip)
+		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen("IP"), ip)
 	}
-	fmt.Printf("  %s: %d\n", c.colorizeGreen("Messages sent"), result.MessageCount)
-	fmt.Println()
+	fmt.Fprintf(w, "  %s: %d\n", c.colorizeGreen("Messages sent"), result.MessageCount)
+	fmt.Fprintln(w)
 	if result.TLSState != nil {
-		fmt.Println(c.colorizeOrange("TLS"))
-		fmt.Printf(printIndentedValueTemp,
+		fmt.Fprintln(w, c.colorizeOrange("TLS"))
+		fmt.Fprintf(w, printIndentedValueTemp,
 			c.colorizeGreen("Version"), tls.VersionName(result.TLSState.Version))
-		fmt.Printf(printIndentedValueTemp,
+		fmt.Fprintf(w, printIndentedValueTemp,
 			c.colorizeGreen("Cipher Suite"), tls.CipherSuiteName(result.TLSState.CipherSuite))
 		if result.TLSState.CurveID != 0 {
-			fmt.Printf(printIndentedValueTemp,
+			fmt.Fprintf(w, printIndentedValueTemp,
 				c.colorizeGreen("Key Exchange"), result.TLSState.CurveID)
 		}
-		fmt.Printf("  %s: %t\n",
+		fmt.Fprintf(w, "  %s: %t\n",
 			c.colorizeGreen("HelloRetryRequest"), result.TLSState.HelloRetryRequest)
 		for i, cert := range result.TLSState.PeerCertificates {
-			fmt.Printf("  %s: %d\n", c.colorizeGreen("Certificate"), i+1)
-			fmt.Printf("    Subject: %s\n", cert.Subject)
-			fmt.Printf("    Issuer: %s\n", cert.Issuer)
-			fmt.Printf("    Not Before: %s\n", cert.NotBefore)
-			fmt.Printf("    Not After: %s\n", cert.NotAfter)
+			fmt.Fprintf(w, "  %s: %d\n", c.colorizeGreen("Certificate"), i+1)
+			fmt.Fprintf(w, "    Subject: %s\n", cert.Subject)
+			fmt.Fprintf(w, "    Issuer: %s\n", cert.Issuer)
+			fmt.Fprintf(w, "    Not Before: %s\n", cert.NotBefore)
+			fmt.Fprintf(w, "    Not After: %s\n", cert.NotAfter)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
-	fmt.Println(c.colorizeOrange("Request headers"))
+	fmt.Fprintln(w, c.colorizeOrange("Request headers"))
 	for key, values := range result.RequestHeaders {
-		fmt.Printf(printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
+		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
 	}
-	fmt.Println(c.colorizeOrange("Response headers"))
+	fmt.Fprintln(w, c.colorizeOrange("Response headers"))
 	for key, values := range result.ResponseHeaders {
-		fmt.Printf(printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
+		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
 	}
 }
 
@@ -669,6 +693,7 @@ func (c *Client) headerValue(key string, values []string) string {
 // In JSON format mode, this outputs nothing (details are in timing JSON).
 // Returns an error if result is nil or contains no result data.
 func (c *Client) PrintRequestDetails(result *MeasurementResult) error {
+	w := c.out()
 	if result == nil || result.Result == nil {
 		return errors.New("no results available")
 	}
@@ -681,7 +706,7 @@ func (c *Client) PrintRequestDetails(result *MeasurementResult) error {
 		return nil
 	}
 
-	fmt.Println()
+	fmt.Fprintln(w)
 
 	switch {
 	case c.verbosityLevel >= 2:
@@ -690,9 +715,9 @@ func (c *Client) PrintRequestDetails(result *MeasurementResult) error {
 		c.printVerbose(result.Result)
 	default:
 		const printValueTemp = "%s: %s\n"
-		fmt.Printf(printValueTemp, c.colorizeGreen("URL"), result.Result.URL.Hostname())
+		fmt.Fprintf(w, printValueTemp, c.colorizeGreen("URL"), result.Result.URL.Hostname())
 		if len(result.Result.IPs) > 0 {
-			fmt.Printf("%s:  %s\n", c.colorizeGreen("IP"), result.Result.IPs[0])
+			fmt.Fprintf(w, "%s:  %s\n", c.colorizeGreen("IP"), result.Result.IPs[0])
 		}
 	}
 
@@ -726,7 +751,7 @@ func (c *Client) PrintResponse(result *MeasurementResult) error {
 			Payload:   normalizeResponseForJSON(response),
 		})
 	case OutputRaw:
-		return writeRaw(rawResponseBytes(response))
+		return c.writeRaw(rawResponseBytes(response))
 	}
 
 	const labelText = "Response: "
@@ -750,7 +775,9 @@ func (c *Client) PrintResponse(result *MeasurementResult) error {
 		return fallback
 	}
 	var err error
-	emit := func(body string) { _, err = fmt.Printf("%s%s\n", baseMessage, clip(body)) }
+	emit := func(body string) {
+		_, err = fmt.Fprintf(c.out(), "%s%s\n", baseMessage, clip(body))
+	}
 	switch v := response.(type) {
 	case map[string]any:
 		if _, isJSON := v["jsonrpc"]; isJSON || c.rpcMethod != "" {
@@ -856,8 +883,9 @@ func (c *Client) PrintCheckResults(report *CheckReport) error {
 // printCheckText prints the grouped text report. Group headers are emitted as entries cross a
 // group boundary (entries arrive in canonical catalog order, grouped by prefix).
 func (c *Client) printCheckText(report *CheckReport) {
+	w := c.out()
 	if c.quiet {
-		fmt.Println(checkSummaryLine(report))
+		fmt.Fprintln(w, checkSummaryLine(report))
 		return
 	}
 	c.printWarnings(checkWarnings(report))
@@ -865,12 +893,12 @@ func (c *Client) printCheckText(report *CheckReport) {
 	for _, e := range report.Entries {
 		if e.Group != group {
 			group = e.Group
-			fmt.Println(c.colorizeOrange(groupHeading(group)))
+			fmt.Fprintln(w, c.colorizeOrange(groupHeading(group)))
 		}
-		fmt.Println(c.checkLine(e))
+		fmt.Fprintln(w, c.checkLine(e))
 	}
-	fmt.Println()
-	fmt.Println(checkSummaryLine(report))
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, checkSummaryLine(report))
 }
 
 // checkLine renders one check entry. Default verbosity shows the marker and static label; -v
