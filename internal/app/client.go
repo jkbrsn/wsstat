@@ -291,7 +291,9 @@ func (c *Client) stdoutW() io.Writer {
 }
 
 // out returns the writer every output routine prints to. It records the first write error
-// and drops later writes, so print routines write unchecked and report via writeErr.
+// and drops later writes, so print routines write unchecked and report via writeErr. The
+// error is sticky for the Client's lifetime: once a write fails, every later print routine
+// returns it. The CLI runs one mode per Client, so this ends the run.
 func (c *Client) out() io.Writer {
 	if c.ow == nil {
 		c.ow = &errWriter{w: c.stdoutW()}
@@ -300,7 +302,7 @@ func (c *Client) out() io.Writer {
 }
 
 // writeErr returns the first output write error, or nil. Every print routine returns it, so a
-// closed or full stdout fails the run under every output mode.
+// failed write (for example to a full disk) fails the run under every output mode.
 func (c *Client) writeErr() error {
 	if c.ow == nil || c.ow.err == nil {
 		return nil

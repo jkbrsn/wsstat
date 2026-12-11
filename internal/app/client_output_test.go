@@ -660,7 +660,7 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 }
 
 // TestTextOutputWriteError pins the write-error policy: text output propagates a failed write
-// to the caller, as the JSON and raw paths do, so a closed stdout fails the run.
+// to the caller, as the JSON and raw paths do, so a failed write fails the run.
 func TestTextOutputWriteError(t *testing.T) {
 	t.Parallel()
 	target, err := url.Parse("wss://example.test/ws")

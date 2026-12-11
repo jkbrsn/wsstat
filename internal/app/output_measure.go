@@ -124,7 +124,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 }
 
 // PrintResponse prints the WebSocket server response to stdout, returning any
-// write error so a failed or closed stdout propagates as a non-zero exit.
+// write error so a failed stdout write propagates as a non-zero exit.
 // Output depends on the configured output contract:
 //   - json: structured JSON envelope with schema_version
 //   - raw: payload bytes verbatim, no label/color/newline (structured JSON-RPC

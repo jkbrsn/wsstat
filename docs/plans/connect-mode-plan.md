@@ -276,10 +276,10 @@ Phases 2 and 3 could be one PR; 4 is definitely separate.
 ## Testing
 
 - App layer: `RunConnect` with an `io.Reader` script of lines against
-  `newConversationTestServer` (`internal/app/testing_helpers_test.go:172`,
+  `newConversationTestServer` (`internal/app/testing_helpers_test.go`,
   records inbound + acks) — assert transcript order, RTT presence, report
-  counts. Stdout captured via `captureStdoutFrom`
-  (`internal/app/testing_helpers_test.go:22`).
+  counts. Output captured via `captureOutput` (same file), which points the
+  client at a buffer.
 - RTT matching: table-driven unit tests for jsonrpc-id vs heuristic pairing,
   including unsolicited-frame and multiple-outstanding cases (delay/chatty
   server modes, following `newPingServer`'s pattern in

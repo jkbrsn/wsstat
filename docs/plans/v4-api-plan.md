@@ -145,7 +145,7 @@ Document on `WithTimeout` (and `DialContext`) that the timeout bounds dial and e
    func NewClient(cfg Config) (*Client, error)  // absorbs Validate()
    ```
 
-   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (cmd/wsstat flag builders vs `Client.Validate`) collapse into `NewClient`. The color-mode and count rules are also checked twice with different messages (`resolveCommon` in cmd/wsstat/config.go and the count checks in `buildMeasure`/`buildStream` vs `Client.Validate`); `NewClient` becomes their only site, together with the text-only-flag rules. The few getters the CLI genuinely needs (`Output()`, `ResponseFilePath()`, `Once()`, read in cmd/wsstat/main.go) either stay as the only survivors or the CLI reads its own flag values.
+   cmd/wsstat fills the struct directly from flags; the duplicated count/once checks (cmd/wsstat flag builders vs `Client.Validate`) collapse into `NewClient`. The color-mode and count rules are also checked twice with different messages (`resolveCommon` in cmd/wsstat/config.go and the count checks in `buildMeasure`/`buildStream` vs `Client.Validate`); `NewClient` becomes their only site, together with the text-only-flag rules. The few getters the CLI genuinely needs (`Output()` and `ResponseFilePath()`, read in cmd/wsstat/main.go) either stay as the only survivors or the CLI reads its own flag values.
 
 2. ~~**Delete `StreamSubscriptionOnce`**~~ — **done in v3**: `Validate` sets the count to 1 under `--once` (moves to `NewClient` with the Config struct), `runStream` calls `StreamSubscription` unconditionally, and the streaming banner is gated on `!c.once`. The `-q` blank-line drift is gone.
 

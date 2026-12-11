@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When a host resolves to several addresses, the dial timeout is now shared across them instead of each attempt getting the full timeout, so an unreachable first address no longer consumes the whole budget before a working one is tried. The `tcp` timing (`tcp_connection` in JSON, `Result.TCPConnection` in the library) now times only the attempt that connected; the cumulative `TCPConnected` still includes the failed ones.
 - `stream -o json` exits 1 when writing a subscription summary fails, instead of exiting 0 with a truncated stream.
-- Text output exits 1 when writing to stdout fails (for example a full disk or a closed stdout), as JSON and raw output already did, instead of exiting 0 with truncated output.
+- Text output exits 1 when writing to stdout fails (for example a full disk), as JSON and raw output already did, instead of exiting 0 with truncated output.
 - `stream --once -q` no longer prints a blank line before the event.
 - `stream -q --summary-interval` no longer prints a blank line at each interval.
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.

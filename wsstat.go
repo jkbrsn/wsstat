@@ -1309,8 +1309,8 @@ func dialWithAddresses(
 		start := time.Now()
 		attemptDeadline, ok := partialDeadline(start, deadline, len(target.addrs)-i)
 		if !ok {
-			// Budget spent: report the last attempt's failure, or a dial timeout (shaped
-			// like net's own, so errors.Is(err, context.DeadlineExceeded) holds) if none ran.
+			// Budget spent: report the last attempt's failure, or a dial timeout (so
+			// errors.Is(err, context.DeadlineExceeded) holds) if none ran.
 			if dialErr == nil {
 				dialErr = &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
 			}

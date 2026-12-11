@@ -306,7 +306,6 @@ func buildMeasure(args []string) (*app.Client, *url.URL, error) {
 }
 
 // buildStream parses stream-mode args and returns a validated client and target.
-// Whether --once was requested is available via client.Once().
 func buildStream(args []string) (*app.Client, *url.URL, error) {
 	fs := flag.NewFlagSet("stream", flag.ContinueOnError)
 	cf := newCommonFlags()
