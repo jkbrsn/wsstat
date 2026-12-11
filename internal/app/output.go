@@ -60,7 +60,7 @@ func resultWarnings(result *wsstat.Result) []string {
 		warnings = append(warnings, fmt.Sprintf(
 			"%d inbound text frame(s) failed UTF-8 validation", result.InvalidUTF8Frames))
 	}
-	if warn := proxyWarning(result.Proxy); warn != "" {
+	if warn := proxyWarning(result.Proxy, wsstat.ProxyTimingCaveat); warn != "" {
 		warnings = append(warnings, warn)
 	}
 	return warnings
@@ -69,20 +69,24 @@ func resultWarnings(result *wsstat.Result) []string {
 // checkWarnings collects the non-fatal caveats attached to a check run. Returns nil when there
 // is nothing to warn about.
 func checkWarnings(report *CheckReport) []string {
-	if report == nil || report.Proxy == "" {
+	if report == nil {
 		return nil
 	}
-	return []string{fmt.Sprintf("routed through proxy %s; %s", report.Proxy, checkProxyCaveat)}
+	warn := proxyWarning(report.Proxy, checkProxyCaveat)
+	if warn == "" {
+		return nil
+	}
+	return []string{warn}
 }
 
-// proxyWarning renders the caveat for a proxied run, or "" when the run was direct. The timings
-// are still reported, so say plainly what they measure: silently attributing a proxy hop to the
+// proxyWarning renders the caveat for a proxied run, or "" when the run was direct. The results
+// are still reported, so say plainly what they describe: silently attributing a proxy hop to the
 // target is the failure mode worth warning about.
-func proxyWarning(proxy string) string {
+func proxyWarning(proxy, caveat string) string {
 	if proxy == "" {
 		return ""
 	}
-	return fmt.Sprintf("routed through proxy %s; %s", proxy, wsstat.ProxyTimingCaveat)
+	return fmt.Sprintf("routed through proxy %s; %s", proxy, caveat)
 }
 
 // printWarnings prints each warning as a "warning: ..." line, the text-mode counterpart of the

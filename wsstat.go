@@ -694,14 +694,7 @@ func (ws *WSStat) WriteMessageJSON(v any) {
 		ws.log.Debug().Err(err).Msg("Failed to encode JSON")
 		return
 	}
-
-	t := time.Now()
-	if !ws.enqueueWrite(TextMessage, b) {
-		return
-	}
-	ws.timings.mu.Lock()
-	ws.timings.messageWrites = append(ws.timings.messageWrites, t)
-	ws.timings.mu.Unlock()
+	ws.WriteMessage(TextMessage, b)
 }
 
 // WriteMessageFragmented sends data as a single text or binary message split across
