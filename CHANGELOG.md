@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
+
 ### Security
 
 - Upgraded to Go 1.27.5, fixing reachable standard-library vulnerabilities in `net/http`, `crypto/tls`, `crypto/x509` and `mime/multipart` (GO-2026-6603, GO-2026-6605, GO-2026-6607, GO-2026-6608, GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6613, GO-2026-6617, GO-2026-6809, GO-2026-6859, GO-2026-7049, GO-2026-7051, GO-2026-7052).
