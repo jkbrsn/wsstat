@@ -872,24 +872,7 @@ func decodeRead(_ int, data []byte, readErr error) (any, error) {
 // ReadMessageJSON reads a message from the WebSocket connection and measures the round-trip time.
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessageJSON() (any, error) {
-	// Drain a buffered read/error first; see ReadMessage for why the closed check comes after.
-	select {
-	case msg := <-ws.readChan:
-		return decodeRead(ws.handleRead(msg))
-	default:
-	}
-	if ws.closed.Load() {
-		return nil, ErrClosed
-	}
-	if ws.conn.Load() == nil {
-		return nil, ErrConnectionNotEstablished
-	}
-	select {
-	case <-ws.ctx.Done():
-		return nil, ws.ctx.Err()
-	case msg := <-ws.readChan:
-		return decodeRead(ws.handleRead(msg))
-	}
+	return decodeRead(ws.ReadMessage())
 }
 
 // ExtractResult calculate the current results and returns a copy of the Result object.
