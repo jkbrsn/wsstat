@@ -17,6 +17,8 @@ const (
 	msRoundScale = 1000
 	// float64BitSize is the bit size passed to strconv float conversions.
 	float64BitSize = 64
+	// msUnit is the suffix appended to millisecond durations.
+	msUnit = "ms"
 )
 
 // msFloat converts a duration to milliseconds rounded to 3 decimals (microsecond resolution),
@@ -36,14 +38,14 @@ func formatPadLeft(d time.Duration) string {
 }
 
 func formatPadRight(d time.Duration) string {
-	return fmt.Sprintf("%-8s", msString(d)+"ms")
+	return fmt.Sprintf("%-8s", msString(d)+msUnit)
 }
 
 func formatDuration(d time.Duration) string {
 	if d <= 0 {
 		return "-"
 	}
-	return msString(d) + "ms"
+	return msString(d) + msUnit
 }
 
 // formatElapsed renders a wall-clock span in the largest fitting unit (ms, s, m, h). Used for
@@ -53,7 +55,7 @@ func formatElapsed(d time.Duration) string {
 	case d <= 0:
 		return "-"
 	case d < time.Second:
-		return msString(d) + "ms"
+		return msString(d) + msUnit
 	case d < time.Minute:
 		return fmt.Sprintf("%.2fs", d.Seconds())
 	case d < time.Hour:
@@ -65,8 +67,7 @@ func formatElapsed(d time.Duration) string {
 
 func handleConnectionError(err error, address string) error {
 	// A malformed TLS record during the handshake is reported distinctly.
-	var recordErr *tls.RecordHeaderError
-	if errors.As(err, &recordErr) {
+	if _, ok := errors.AsType[*tls.RecordHeaderError](err); ok {
 		return fmt.Errorf("TLS handshake failed connecting to '%s': %w", address, err)
 	}
 	if isTLSCertError(err) {

@@ -58,7 +58,7 @@ sudo snap install wsstat
 
 #### Go
 
-Requires that you have Go installed on your system and that you have `$GOPATH/bin` in your `PATH`. Recommended Go version is 1.26 or later.
+Requires that you have Go installed on your system and that you have `$GOPATH/bin` in your `PATH`. Recommended Go version is 1.27 or later.
 
 Install via Go:
 

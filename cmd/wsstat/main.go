@@ -59,9 +59,10 @@ var version = "unknown"
 // Process exit codes. Usage covers both flag-parse failures and post-parse argument
 // validation; runtime is reserved for genuine connection/measurement/output failures.
 const (
-	exitRuntime     = 1 // runtime/network failure (dial, measure, stream, output write)
-	exitUsage       = 2 // bad invocation: flag parse error or argument validation
-	exitCheckFailed = 3 // check mode: one or more conformance checks failed
+	exitRuntime     = 1   // runtime/network failure (dial, measure, stream, output write)
+	exitUsage       = 2   // bad invocation: flag parse error or argument validation
+	exitCheckFailed = 3   // check mode: one or more conformance checks failed
+	exitInterrupted = 130 // second SIGINT/SIGTERM force-quit (128 + SIGINT)
 )
 
 // errUsageShown signals that a FlagSet already printed its own error and usage,
@@ -195,8 +196,7 @@ func isHelpArg(arg string) bool {
 // exitRuntime for any unclassified error.
 func fail(err error) {
 	code := exitRuntime
-	var ce *cliError
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*cliError](err); ok {
 		code = ce.code
 		if ce.output == app.OutputJSON {
 			if emitErr := app.EmitJSONError(os.Stdout, err); emitErr == nil {
@@ -255,7 +255,7 @@ func interruptContext() (context.Context, context.CancelFunc) {
 		}
 		<-sigCh
 		// revive:disable-next-line:deep-exit second signal force-quits a stuck teardown
-		os.Exit(130)
+		os.Exit(exitInterrupted)
 	}()
 	return ctx, cancel
 }
