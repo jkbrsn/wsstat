@@ -23,6 +23,7 @@ type Subscription struct {
 	done     <-chan struct{}
 	messages *uint64
 	bytes    *uint64
+	dropped  *uint64
 	updates  <-chan SubscriptionMessage
 }
 
@@ -54,6 +55,7 @@ type SubscriptionOptions struct {
 	matcher subscriptionMatcher
 
 	// Buffer controls the per-subscription delivery queue length. Zero implies the default.
+	// A frame arriving while the queue is full is dropped and counted in Dropped.
 	Buffer int
 }
 
@@ -61,10 +63,13 @@ type SubscriptionOptions struct {
 // Error is the error that ended the subscription; it is nil when the subscription ended
 // through Cancel, cancellation of its context, or Close on the WSStat.
 type SubscriptionStats struct {
-	FirstEvent       time.Duration
-	LastEvent        time.Duration
-	MessageCount     uint64
-	ByteCount        uint64
+	FirstEvent   time.Duration
+	LastEvent    time.Duration
+	MessageCount uint64 // data frames delivered to Updates
+	ByteCount    uint64 // payload bytes of the delivered frames
+	// Dropped counts data frames discarded because the Updates buffer was full. They are
+	// excluded from MessageCount, ByteCount, the event times and MeanInterArrival.
+	Dropped          uint64
 	MeanInterArrival time.Duration
 	Error            error
 }
@@ -95,8 +100,10 @@ type subscriptionState struct {
 	buffer chan SubscriptionMessage
 	stats  subscriptionMetrics
 
+	// Live counters shared with the Subscription handle; written under mu.
 	messages *uint64
 	bytes    *uint64
+	dropped  *uint64
 }
 
 // subscriptionMetrics tracks the metrics of a subscription.
@@ -104,7 +111,6 @@ type subscriptionMetrics struct {
 	firstEvent        time.Time
 	lastEvent         time.Time
 	messageCount      uint64
-	byteCount         uint64
 	totalInterArrival time.Duration
 	lastArrival       time.Time
 	finalErr          error
@@ -139,7 +145,8 @@ func (s *Subscription) Updates() <-chan SubscriptionMessage {
 	return s.updates
 }
 
-// MessageCount reports the total number of messages delivered to the subscription.
+// MessageCount reports the number of data frames delivered to the Updates buffer. Frames
+// dropped on a full buffer are not included; see Dropped.
 func (s *Subscription) MessageCount() uint64 {
 	if s == nil || s.messages == nil {
 		return 0
@@ -147,12 +154,20 @@ func (s *Subscription) MessageCount() uint64 {
 	return atomic.LoadUint64(s.messages)
 }
 
-// ByteCount reports the aggregate payload size delivered to the subscription.
+// ByteCount reports the aggregate payload size of the frames counted by MessageCount.
 func (s *Subscription) ByteCount() uint64 {
 	if s == nil || s.bytes == nil {
 		return 0
 	}
 	return atomic.LoadUint64(s.bytes)
+}
+
+// Dropped reports the number of data frames discarded because the Updates buffer was full.
+func (s *Subscription) Dropped() uint64 {
+	if s == nil || s.dropped == nil {
+		return 0
+	}
+	return atomic.LoadUint64(s.dropped)
 }
 
 // Subscribe registers a long-lived listener using the supplied options and context.
@@ -187,6 +202,10 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		done:    done,
 		cancel:  cancel,
 		ctx:     combinedCtx,
+
+		messages: new(uint64),
+		bytes:    new(uint64),
+		dropped:  new(uint64),
 	}
 
 	if opts.ID != "" {
@@ -303,56 +322,43 @@ func (ws *WSStat) deliverSubscriptionMessage(
 	}
 
 	now := message.Received
-	dropped := false
 	state.mu.Lock()
 	if state.closed {
 		state.mu.Unlock()
 		return
 	}
-	if message.Err == nil {
-		if state.stats.firstEvent.IsZero() {
-			state.stats.firstEvent = now
+	// Stats describe delivered frames only: a frame dropped on a full buffer is counted in
+	// Dropped and nowhere else, so MessageCount, ByteCount and MeanInterArrival stay coherent.
+	select {
+	case state.buffer <- message:
+	default:
+		if message.Err == nil {
+			atomic.AddUint64(state.dropped, 1)
 		}
+		state.mu.Unlock()
+		ws.log.Warn().Str("subscription", state.id).
+			Msg("subscription buffer full; dropping message")
+		return
+	}
+	if state.stats.firstEvent.IsZero() {
+		state.stats.firstEvent = now
+	}
+	state.stats.lastEvent = now
+	// Count data frames only: an error envelope carries no payload, and counting it would both
+	// over-report MessageCount and make it disagree with MeanInterArrival, which divides by the
+	// locked count. The atomics move under the lock so a finalize snapshot cannot miss one.
+	if message.Err == nil {
 		if !state.stats.lastArrival.IsZero() {
 			state.stats.totalInterArrival += now.Sub(state.stats.lastArrival)
 		}
 		state.stats.lastArrival = now
-		state.stats.lastEvent = now
 		state.stats.messageCount++
-		state.stats.byteCount += uint64(message.Size)
-	} else {
-		if state.stats.firstEvent.IsZero() {
-			state.stats.firstEvent = now
-		}
-		state.stats.lastEvent = now
-	}
-	if state.buffer != nil {
-		select {
-		case state.buffer <- message:
-		default:
-			dropped = true
-		}
+		atomic.AddUint64(state.messages, 1)
+		atomic.AddUint64(state.bytes, uint64(message.Size))
 	}
 	state.mu.Unlock()
 
-	// Count data frames only, matching the locked stats above: an error envelope carries no
-	// payload, and counting it would both over-report MessageCount and make it disagree with
-	// MeanInterArrival, which divides by the locked (un-inflated) count.
-	if message.Err == nil {
-		if state.messages != nil {
-			atomic.AddUint64(state.messages, 1)
-		}
-		if state.bytes != nil {
-			atomic.AddUint64(state.bytes, uint64(message.Size))
-		}
-	}
-
 	ws.trackSubscriptionEvent(now)
-
-	if dropped {
-		ws.log.Warn().Str("subscription", state.id).
-			Msg("subscription buffer full; dropping message")
-	}
 }
 
 // dispatchIncoming dispatches an incoming frame to the appropriate subscription.
@@ -496,19 +502,13 @@ func (ws *WSStat) registerSubscription(state *subscriptionState) (*Subscription,
 	}
 	delete(ws.subscriptionArchive, state.id)
 
-	if state.messages == nil {
-		state.messages = new(uint64)
-	}
-	if state.bytes == nil {
-		state.bytes = new(uint64)
-	}
-
 	sub := &Subscription{
 		ID:       state.id,
 		cancel:   state.cancel,
 		done:     state.done,
 		messages: state.messages,
 		bytes:    state.bytes,
+		dropped:  state.dropped,
 		updates:  state.buffer,
 	}
 
@@ -533,13 +533,7 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 		state.stats.finalErr = finalErr
 	}
 	metricsCopy := state.stats
-	var msgCount, byteCount uint64
-	if state.messages != nil {
-		msgCount = atomic.LoadUint64(state.messages)
-	}
-	if state.bytes != nil {
-		byteCount = atomic.LoadUint64(state.bytes)
-	}
+	counts := state.loadCounts()
 	buffer := state.buffer
 	done := state.done
 	state.mu.Unlock()
@@ -553,8 +547,9 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 	subStats := SubscriptionStats{
 		FirstEvent:       ws.durationSinceDial(metricsCopy.firstEvent),
 		LastEvent:        ws.durationSinceDial(metricsCopy.lastEvent),
-		MessageCount:     msgCount,
-		ByteCount:        byteCount,
+		MessageCount:     counts.messages,
+		ByteCount:        counts.bytes,
+		Dropped:          counts.dropped,
 		MeanInterArrival: 0,
 		Error:            metricsCopy.finalErr,
 	}
@@ -565,6 +560,20 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 	ws.removeSubscription(state.id, &subStats)
 	if done != nil {
 		close(done)
+	}
+}
+
+// subscriptionCounts is a point-in-time read of a subscription's live counters.
+type subscriptionCounts struct {
+	messages, bytes, dropped uint64
+}
+
+// loadCounts reads the live counters. Callers hold mu so the three agree.
+func (state *subscriptionState) loadCounts() subscriptionCounts {
+	return subscriptionCounts{
+		messages: atomic.LoadUint64(state.messages),
+		bytes:    atomic.LoadUint64(state.bytes),
+		dropped:  atomic.LoadUint64(state.dropped),
 	}
 }
 
@@ -586,18 +595,13 @@ func (ws *WSStat) snapshotSubscriptionStats() (
 	for id, state := range ws.subscriptions {
 		state.mu.Lock()
 		s := state.stats
-		var msgCount, byteCount uint64
-		if state.messages != nil {
-			msgCount = atomic.LoadUint64(state.messages)
-		}
-		if state.bytes != nil {
-			byteCount = atomic.LoadUint64(state.bytes)
-		}
+		counts := state.loadCounts()
 		stats := SubscriptionStats{
 			FirstEvent:       ws.durationSinceDial(s.firstEvent),
 			LastEvent:        ws.durationSinceDial(s.lastEvent),
-			MessageCount:     msgCount,
-			ByteCount:        byteCount,
+			MessageCount:     counts.messages,
+			ByteCount:        counts.bytes,
+			Dropped:          counts.dropped,
 			MeanInterArrival: 0,
 			Error:            s.finalErr,
 		}

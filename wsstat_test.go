@@ -580,6 +580,41 @@ func TestSubscriptionCountsOnlyDataFrames(t *testing.T) {
 		"MessageCount must count data frames only, not error envelopes")
 }
 
+// TestSubscriptionCountsDroppedFrames verifies that frames dropped on a full Updates buffer
+// are counted as Dropped rather than as delivered: with a one-slot buffer and a consumer that
+// reads nothing until the burst is over, MessageCount must equal what Updates actually held.
+func TestSubscriptionCountsDroppedFrames(t *testing.T) {
+	const frames = 50
+	target := subscribeOnceServer(t, frames)
+
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{
+		Payload: []byte("subscribe"),
+		Buffer:  1,
+	})
+	require.NoError(t, err)
+	<-sub.Done()
+
+	var received uint64
+	for msg := range sub.Updates() {
+		if msg.Err == nil {
+			received++
+		}
+	}
+
+	assert.Equal(t, received, sub.MessageCount(), "MessageCount must count delivered frames")
+	assert.Positive(t, sub.Dropped())
+	assert.EqualValues(t, frames, sub.MessageCount()+sub.Dropped())
+
+	stats := ws.ExtractResult().Subscriptions[sub.ID]
+	assert.Equal(t, received, stats.MessageCount)
+	assert.Equal(t, sub.Dropped(), stats.Dropped)
+	assert.Equal(t, received*uint64(len("frame")), stats.ByteCount)
+}
+
 func TestSubscriptionDecodeErrorDoesNotLeak(t *testing.T) {
 	// A decode error on a frame a subscription never matched must not be delivered to it;
 	// only the claiming subscription sees a frame (and its decode error).
