@@ -261,15 +261,17 @@ type wsTimings struct {
 // Note: if there haven't been as many message reads as writes, MessageRTT will be 0.
 // MessageCount then still reports min(writes, reads) completed round trips.
 func (ws *WSStat) calculateResultLocked() {
-	// Calculate durations per phase
-	ws.result.DNSLookup = ws.timings.dnsLookupDone.Sub(ws.timings.dialStart)
-	ws.result.TCPConnection = ws.timings.tcpConnected.Sub(ws.timings.dnsLookupDone)
-	if ws.timings.tlsHandshakeDone.IsZero() {
+	// Calculate durations per phase. span reports 0 for a phase that never started or
+	// finished (before a dial, or after one that failed part-way).
+	t := ws.timings
+	ws.result.DNSLookup = span(t.dialStart, t.dnsLookupDone)
+	ws.result.TCPConnection = span(t.dnsLookupDone, t.tcpConnected)
+	if t.tlsHandshakeDone.IsZero() {
 		ws.result.TLSHandshake = 0
-		ws.result.WSHandshake = ws.timings.wsHandshakeDone.Sub(ws.timings.tcpConnected)
+		ws.result.WSHandshake = span(t.tcpConnected, t.wsHandshakeDone)
 	} else {
-		ws.result.TLSHandshake = ws.timings.tlsHandshakeDone.Sub(ws.timings.tcpConnected)
-		ws.result.WSHandshake = ws.timings.wsHandshakeDone.Sub(ws.timings.tlsHandshakeDone)
+		ws.result.TLSHandshake = span(t.tcpConnected, t.tlsHandshakeDone)
+		ws.result.WSHandshake = span(t.tlsHandshakeDone, t.wsHandshakeDone)
 	}
 
 	// Note on MessageRTT calculations:
@@ -277,9 +279,9 @@ func (ws *WSStat) calculateResultLocked() {
 	// with the same index, we calculate only the mean round-trip time for all messages. As the
 	// mean is calculated over all of the measurements, the result will be the same even if the
 	// reads and writes are not in the same order as addition is commutative and associative.
-	ws.timings.mu.Lock()
-	numReads := len(ws.timings.messageReads)
-	numWrites := len(ws.timings.messageWrites)
+	t.mu.Lock()
+	numReads := len(t.messageReads)
+	numWrites := len(t.messageWrites)
 	if numReads != numWrites {
 		// Unequal ledgers (an unsolicited read, an unanswered write, or writes still in
 		// flight) leave no safe way to pair them, so report no RTT but keep the count of
@@ -291,8 +293,8 @@ func (ws *WSStat) calculateResultLocked() {
 		ws.result.MessageCount = 0
 	} else {
 		var meanMessageRTT time.Duration
-		for i, readTime := range ws.timings.messageReads {
-			writeTime := ws.timings.messageWrites[i]
+		for i, readTime := range t.messageReads {
+			writeTime := t.messageWrites[i]
 			meanMessageRTT += readTime.Sub(writeTime)
 		}
 		ws.result.MessageRTT = meanMessageRTT / time.Duration(numReads)
@@ -300,20 +302,16 @@ func (ws *WSStat) calculateResultLocked() {
 	}
 
 	// Calculate cumulative durations
-	ws.result.DNSLookupDone = ws.timings.dnsLookupDone.Sub(ws.timings.dialStart)
-	ws.result.TCPConnected = ws.timings.tcpConnected.Sub(ws.timings.dialStart)
-	if ws.timings.tlsHandshakeDone.IsZero() {
-		ws.result.TLSHandshakeDone = 0
-	} else {
-		ws.result.TLSHandshakeDone = ws.timings.tlsHandshakeDone.Sub(ws.timings.dialStart)
-	}
-	ws.result.WSHandshakeDone = ws.timings.wsHandshakeDone.Sub(ws.timings.dialStart)
+	ws.result.DNSLookupDone = span(t.dialStart, t.dnsLookupDone)
+	ws.result.TCPConnected = span(t.dialStart, t.tcpConnected)
+	ws.result.TLSHandshakeDone = span(t.dialStart, t.tlsHandshakeDone)
+	ws.result.WSHandshakeDone = span(t.dialStart, t.wsHandshakeDone)
 	if numReads < 1 {
 		ws.result.FirstMessageResponse = 0
 	} else {
-		ws.result.FirstMessageResponse = ws.timings.messageReads[0].Sub(ws.timings.dialStart)
+		ws.result.FirstMessageResponse = span(t.dialStart, t.messageReads[0])
 	}
-	ws.timings.mu.Unlock()
+	t.mu.Unlock()
 
 	subscriptionStats, firstEvent, lastEvent := ws.snapshotSubscriptionStats()
 	if subscriptionStats == nil {
@@ -334,11 +332,22 @@ func (ws *WSStat) calculateResultLocked() {
 	ws.result.InvalidUTF8Frames = int(ws.invalidUTF8.Load())
 
 	// If the WSStat is not yet closed, set the total time to the current time
-	if ws.timings.closeDone.IsZero() {
-		ws.result.TotalTime = time.Since(ws.timings.dialStart)
-	} else {
-		ws.result.TotalTime = ws.timings.closeDone.Sub(ws.timings.dialStart)
+	switch {
+	case t.dialStart.IsZero():
+		ws.result.TotalTime = 0
+	case t.closeDone.IsZero():
+		ws.result.TotalTime = time.Since(t.dialStart)
+	default:
+		ws.result.TotalTime = t.closeDone.Sub(t.dialStart)
 	}
+}
+
+// span returns end - start, or 0 when either stamp is unset.
+func span(start, end time.Time) time.Duration {
+	if start.IsZero() || end.IsZero() {
+		return 0
+	}
+	return end.Sub(start)
 }
 
 // readPump reads messages from the WebSocket connection and sends them to the read channel.

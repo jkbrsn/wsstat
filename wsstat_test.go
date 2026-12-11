@@ -1012,6 +1012,59 @@ func TestReadAfterClose(t *testing.T) {
 }
 
 // TestOperationsBeforeDial verifies the not-established sentinel on a fresh, undialed instance.
+// TestExtractResultWithoutDial verifies that a phase with an unset start or end stamp reports
+// 0: before any dial every duration is 0, and after a failed dial no phase is negative or
+// measured from the zero time (which used to surface as a TotalTime of about 56 years).
+func TestExtractResultWithoutDial(t *testing.T) {
+	durations := func(r *Result) map[string]time.Duration {
+		return map[string]time.Duration{
+			"DNSLookup":        r.DNSLookup,
+			"TCPConnection":    r.TCPConnection,
+			"TLSHandshake":     r.TLSHandshake,
+			"WSHandshake":      r.WSHandshake,
+			"MessageRTT":       r.MessageRTT,
+			"DNSLookupDone":    r.DNSLookupDone,
+			"TCPConnected":     r.TCPConnected,
+			"TLSHandshakeDone": r.TLSHandshakeDone,
+			"WSHandshakeDone":  r.WSHandshakeDone,
+			"FirstMessage":     r.FirstMessageResponse,
+			"TotalTime":        r.TotalTime,
+		}
+	}
+
+	t.Run("before dial", func(t *testing.T) {
+		ws := New()
+		defer ws.Close()
+		for name, d := range durations(ws.ExtractResult()) {
+			assert.Zero(t, d, name)
+		}
+	})
+
+	refused, err := url.Parse("ws://127.0.0.1:1/echo")
+	require.NoError(t, err)
+	noUpgrade := nonUpgradingURL(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	for name, target := range map[string]*url.URL{
+		"refused":    refused,
+		"no upgrade": noUpgrade,
+	} {
+		t.Run("after failed dial/"+name, func(t *testing.T) {
+			ws := New(WithTimeout(time.Second))
+			defer ws.Close()
+			require.Error(t, ws.DialContext(t.Context(), target, http.Header{}))
+
+			r := ws.ExtractResult()
+			for phase, d := range durations(r) {
+				assert.GreaterOrEqual(t, d, time.Duration(0), phase)
+				assert.Less(t, d, time.Minute, phase)
+			}
+			assert.Zero(t, r.WSHandshake)
+			assert.Zero(t, r.WSHandshakeDone)
+		})
+	}
+}
+
 func TestOperationsBeforeDial(t *testing.T) {
 	ws := New()
 	defer ws.Close()
