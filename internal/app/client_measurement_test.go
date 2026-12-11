@@ -41,7 +41,7 @@ func TestMeasureText(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("single text message", func(t *testing.T) {
-		client := NewClient(WithTextMessage("hello"), WithCount(1))
+		client := NewClient(WithTextMessages([]string{"hello"}), WithCount(1))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -54,7 +54,7 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("multiple text messages", func(t *testing.T) {
-		client := NewClient(WithTextMessage("test"), WithCount(3))
+		client := NewClient(WithTextMessages([]string{"test"}), WithCount(3))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -65,7 +65,7 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("no messages leaves Response nil", func(t *testing.T) {
-		client := NewClient(WithTextMessage("hello"), WithCount(0))
+		client := NewClient(WithTextMessages([]string{"hello"}), WithCount(0))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -77,7 +77,7 @@ func TestMeasureText(t *testing.T) {
 	})
 
 	t.Run("context cancellation", func(t *testing.T) {
-		client := NewClient(WithTextMessage("test"), WithCount(1))
+		client := NewClient(WithTextMessages([]string{"test"}), WithCount(1))
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel() // Cancel immediately
 

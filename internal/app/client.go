@@ -1,39 +1,22 @@
-// Package app provides a high-level client for measuring WebSocket latency and streaming
-// subscription events. It builds on the wsstat package with configuration management,
-// output formatting (terminal and JSON), and subscription handling.
+// Package app provides the high-level client behind the wsstat CLI. It builds on the wsstat
+// package with configuration management, output formatting (text, JSON, and raw), and the four
+// run modes: measure (MeasureLatency), stream (StreamSubscription), ping (RunPing), and check
+// (RunCheck).
 //
-// # Basic Usage
-//
-// Create a client with functional options and measure latency:
+// Create a client with functional options, validate it, then run a mode:
 //
 //	client := app.NewClient(
-//	    app.WithTextMessage("ping"),
+//	    app.WithTextMessages([]string{"ping"}),
 //	    app.WithCount(5),
 //	)
 //	if err := client.Validate(); err != nil {
 //	    log.Fatal(err)
 //	}
-//	ctx := context.Background()
 //	result, err := client.MeasureLatency(ctx, targetURL)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
 //	client.PrintTimingResults(targetURL, result)
-//
-// # Subscription Mode
-//
-// Stream events from a WebSocket server:
-//
-//	client := app.NewClient(
-//	    app.WithMode(app.ModeStream),
-//	    app.WithCount(10),
-//	    app.WithTextMessage("subscribe"),
-//	)
-//	ctx, cancel := context.WithCancel(context.Background())
-//	defer cancel()
-//	if err := client.StreamSubscription(ctx, targetURL); err != nil {
-//	    log.Fatal(err)
-//	}
 package app
 
 import (
@@ -153,17 +136,6 @@ func WithRPCMethod(method string) Option {
 // 1.0 / version-less replies.
 func WithRPCVersion(version string) Option {
 	return func(c *Client) { c.rpcVersion = version }
-}
-
-// WithTextMessage configures a single text message to send. An empty message means none.
-func WithTextMessage(msg string) Option {
-	return func(c *Client) {
-		if msg == "" {
-			c.textMessages = nil
-			return
-		}
-		c.textMessages = []string{msg}
-	}
 }
 
 // WithTextMessages configures the text messages to send. Stream mode sends each message in

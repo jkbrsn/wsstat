@@ -413,7 +413,7 @@ func TestOpenSubscription(t *testing.T) {
 	defer server.cleanup()
 
 	t.Run("successful connection", func(t *testing.T) {
-		client := NewClient(WithTextMessage("start"))
+		client := NewClient(WithTextMessages([]string{"start"}))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
@@ -429,7 +429,7 @@ func TestOpenSubscription(t *testing.T) {
 
 	t.Run("with custom headers", func(t *testing.T) {
 		client := NewClient(
-			WithTextMessage("start"),
+			WithTextMessages([]string{"start"}),
 			WithHeaders([]string{"X-Custom: value"}),
 		)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -447,7 +447,7 @@ func TestOpenSubscription(t *testing.T) {
 
 	t.Run("with buffer size", func(t *testing.T) {
 		client := NewClient(
-			WithTextMessage("start"),
+			WithTextMessages([]string{"start"}),
 			WithBuffer(100),
 		)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -466,7 +466,7 @@ func TestOpenSubscription(t *testing.T) {
 
 func TestSubscriptionPayload(t *testing.T) {
 	t.Run("text message", func(t *testing.T) {
-		client := NewClient(WithTextMessage("hello"))
+		client := NewClient(WithTextMessages([]string{"hello"}))
 		msgType, payload, err := client.subscriptionPayload()
 		require.NoError(t, err)
 		assert.Equal(t, wsstat.TextMessage, msgType)
