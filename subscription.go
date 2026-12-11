@@ -37,7 +37,9 @@ type subscriptionMatcher func(messageType int, data []byte, decoded any) bool
 // SubscriptionOptions configures how WSStat establishes and demultiplexes a subscription.
 type SubscriptionOptions struct {
 	// ID can be provided to preassign a human-readable identifier. If empty, WSStat
-	// allocates an incremental identifier.
+	// allocates an incremental identifier. An ID must be unique for the life of the WSStat:
+	// Subscribe returns ErrDuplicateSubscriptionID when it matches a live subscription or
+	// one that has ended, whose stats Result still reports under that ID.
 	ID string
 
 	// MessageType and Payload describe the initial frame sent to initiate the subscription.
@@ -202,16 +204,11 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		done:    done,
 		cancel:  cancel,
 		ctx:     combinedCtx,
+		id:      opts.ID,
 
 		messages: new(uint64),
 		bytes:    new(uint64),
 		dropped:  new(uint64),
-	}
-
-	if opts.ID != "" {
-		state.id = opts.ID
-	} else {
-		state.id = ws.newSubscriptionID()
 	}
 
 	// Register before starting any goroutine, so a rejected registration leaves nothing
@@ -493,14 +490,19 @@ func (ws *WSStat) registerSubscription(state *subscriptionState) (*Subscription,
 		}
 	}
 
+	if state.id == "" {
+		state.id = ws.newSubscriptionID()
+		for ws.subscriptionIDTaken(state.id) {
+			state.id = ws.newSubscriptionID()
+		}
+	} else if ws.subscriptionIDTaken(state.id) {
+		return nil, ErrDuplicateSubscriptionID
+	}
+
 	if ws.subscriptions == nil {
 		ws.subscriptions = make(map[string]*subscriptionState)
 	}
 	ws.subscriptions[state.id] = state
-	if ws.subscriptionArchive == nil {
-		ws.subscriptionArchive = make(map[string]SubscriptionStats)
-	}
-	delete(ws.subscriptionArchive, state.id)
 
 	sub := &Subscription{
 		ID:       state.id,
@@ -513,6 +515,14 @@ func (ws *WSStat) registerSubscription(state *subscriptionState) (*Subscription,
 	}
 
 	return sub, nil
+}
+
+// subscriptionIDTaken reports whether id names a live or archived subscription. The caller
+// must hold subscriptionMu.
+func (ws *WSStat) subscriptionIDTaken(id string) bool {
+	_, live := ws.subscriptions[id]
+	_, archived := ws.subscriptionArchive[id]
+	return live || archived
 }
 
 // finalizeSubscription finalizes a subscription upon its completion or cancellation.

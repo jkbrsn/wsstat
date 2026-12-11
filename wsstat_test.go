@@ -595,6 +595,39 @@ func TestSubscribeRejectsSecondSubscription(t *testing.T) {
 	<-third.Done()
 }
 
+// TestSubscribeRejectsDuplicateID verifies that a caller-supplied ID cannot reuse a live or
+// ended subscription's ID (which used to overwrite the archived stats silently), and that
+// auto-generated IDs skip any ID a caller already claimed.
+func TestSubscribeRejectsDuplicateID(t *testing.T) {
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+	// Matchers let two subscriptions be live at once, so the live check is reachable.
+	never := func(int, []byte, any) bool { return false }
+	live, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
+	require.NoError(t, err)
+	_, err = ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed", matcher: never})
+	require.ErrorIs(t, err, ErrDuplicateSubscriptionID, "live ID")
+
+	live.Cancel()
+	<-live.Done()
+	_, err = ws.Subscribe(t.Context(), SubscriptionOptions{ID: "feed"})
+	require.ErrorIs(t, err, ErrDuplicateSubscriptionID, "archived ID")
+
+	claimed, err := ws.Subscribe(t.Context(), SubscriptionOptions{ID: subscriptionIDPrefix + "1"})
+	require.NoError(t, err)
+	claimed.Cancel()
+	<-claimed.Done()
+	auto, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, subscriptionIDPrefix+"2", auto.ID)
+	auto.Cancel()
+	<-auto.Done()
+
+	assert.Len(t, ws.ExtractResult().Subscriptions, 3)
+}
+
 func TestSubscriptionCountsOnlyDataFrames(t *testing.T) {
 	// Regression: the atomic message/byte counters were bumped for every envelope, including
 	// the error envelope a subscription receives when the connection drops. MessageCount then
