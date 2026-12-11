@@ -29,10 +29,12 @@ func TestEmitJSONError(t *testing.T) {
 	assert.Equal(t, "measuring latency: dial tcp: refused", env.Error)
 }
 
-// failWriter always errors, exercising EmitJSONError's write-failure path.
+var errWriteFailed = errors.New("write boom")
+
+// failWriter rejects every write, standing in for a closed or full stdout.
 type failWriter struct{}
 
-func (failWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }
+func (failWriter) Write([]byte) (int, error) { return 0, errWriteFailed }
 
 func TestEmitJSONErrorWriteFailure(t *testing.T) {
 	err := EmitJSONError(failWriter{}, errors.New("x"))

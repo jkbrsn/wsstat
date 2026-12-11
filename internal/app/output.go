@@ -184,7 +184,7 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 			body = formatted
 		}
 		fmt.Fprintln(w, c.clipBody(body))
-		return nil
+		return c.writeErr()
 	}
 
 	singleLine := c.body == BodyCompact
@@ -197,7 +197,7 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 			}
 			line := fmt.Sprintf("[%04d @ %s] %d bytes %s", index, timestamp, msg.Size, body)
 			fmt.Fprintln(w, c.clipBody(line))
-			return nil
+			return c.writeErr()
 		}
 		fmt.Fprintf(w, "[%04d @ %s] %d bytes\n", index, timestamp, msg.Size)
 		if formatted, err := renderJSON(msg.Data, false); err == nil {
@@ -206,7 +206,7 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 			fmt.Fprintln(w, c.clipBody(payload))
 		}
 		fmt.Fprintln(w)
-		return nil
+		return c.writeErr()
 	}
 
 	body := payload
@@ -215,7 +215,7 @@ func (c *Client) printSubscriptionMessage(index int, msg wsstat.SubscriptionMess
 	}
 	line := fmt.Sprintf("[%04d @ %s] %s", index, timestamp, body)
 	fmt.Fprintln(w, c.clipBody(line))
-	return nil
+	return c.writeErr()
 }
 
 // truncMarker is appended to lines clipped to terminal width.
@@ -307,9 +307,7 @@ func clipToWidth(s string, width int) string {
 	return s
 }
 
-// printSubscriptionSummary prints a subscription summary. It returns the JSON write error and,
-// under -v, the timing block's error; like the other text output, the plain text lines do not
-// report write failures.
+// printSubscriptionSummary prints a subscription summary, returning the first write error.
 func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result) error {
 	w := c.out()
 	if c.output == OutputRaw {
@@ -345,7 +343,7 @@ func (c *Client) printSubscriptionSummary(target *url.URL, result *wsstat.Result
 	if c.verbosityLevel >= 1 {
 		return c.PrintTimingResults(target, &MeasurementResult{Result: result})
 	}
-	return nil
+	return c.writeErr()
 }
 
 // printSubscriptionStats prints per-subscription stats. The CLI runs one subscription per
@@ -417,7 +415,7 @@ func (c *Client) printPingHeader(target *url.URL, result *wsstat.Result) error {
 	if c.verbosityLevel >= 1 {
 		return c.PrintRequestDetails(&MeasurementResult{Result: result})
 	}
-	return nil
+	return c.writeErr()
 }
 
 // printPingReply prints a single ping outcome. JSON emits one ping_reply record; text prints a
@@ -443,7 +441,7 @@ func (c *Client) printPingReply(
 	default:
 		// pingCanceled is handled before printing; nothing to render.
 	}
-	return nil
+	return c.writeErr()
 }
 
 // colorizeLossPct colors a loss percentage by severity: green at 0%, red at total loss,
@@ -482,7 +480,7 @@ func (c *Client) printPingSummary(report *PingReport) error {
 			c.colorizeGreen(msString(report.Max)+msUnit),
 			c.colorizeGreen(msString(report.Stddev)+msUnit))
 	}
-	return nil
+	return c.writeErr()
 }
 
 // printTimingResultsBasic prints a concise timing summary used for verbosity level 0.
@@ -721,7 +719,7 @@ func (c *Client) PrintRequestDetails(result *MeasurementResult) error {
 		}
 	}
 
-	return nil
+	return c.writeErr()
 }
 
 // PrintResponse prints the WebSocket server response to stdout, returning any
@@ -877,7 +875,7 @@ func (c *Client) PrintCheckResults(report *CheckReport) error {
 		return c.printJSONLine(buildCheckReportJSON(report))
 	}
 	c.printCheckText(report)
-	return nil
+	return c.writeErr()
 }
 
 // printCheckText prints the grouped text report. Group headers are emitted as entries cross a
@@ -1043,5 +1041,5 @@ func (c *Client) PrintTimingResults(u *url.URL, result *MeasurementResult) error
 		c.printTimingResultsTiered(result.Result, u, rttLabel)
 	}
 
-	return nil
+	return c.writeErr()
 }

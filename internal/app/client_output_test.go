@@ -658,3 +658,63 @@ func TestTLSKeyExchangeOutput(t *testing.T) {
 		}
 	})
 }
+
+// TestTextOutputWriteError pins the write-error policy: text output propagates a failed write
+// to the caller, as the JSON and raw paths do, so a closed stdout fails the run.
+func TestTextOutputWriteError(t *testing.T) {
+	t.Parallel()
+	target, err := url.Parse("wss://example.test/ws")
+	require.NoError(t, err)
+	measured := func(t *testing.T) *MeasurementResult {
+		t.Helper()
+		return &MeasurementResult{Result: sampleResult(t), Response: "pong"}
+	}
+
+	tests := []struct {
+		name  string
+		opts  []Option
+		print func(t *testing.T, c *Client) error
+	}{
+		{"request details", nil, func(t *testing.T, c *Client) error {
+			return c.PrintRequestDetails(measured(t))
+		}},
+		{"request details -vv", []Option{WithVerbosity(2)}, func(t *testing.T, c *Client) error {
+			return c.PrintRequestDetails(measured(t))
+		}},
+		{"timing", nil, func(t *testing.T, c *Client) error {
+			return c.PrintTimingResults(target, measured(t))
+		}},
+		{"timing -v", []Option{WithVerbosity(1)}, func(t *testing.T, c *Client) error {
+			return c.PrintTimingResults(target, measured(t))
+		}},
+		{"response", nil, func(t *testing.T, c *Client) error {
+			return c.PrintResponse(measured(t))
+		}},
+		{"raw response", []Option{WithOutput(OutputRaw)}, func(t *testing.T, c *Client) error {
+			return c.PrintResponse(measured(t))
+		}},
+		{"ping summary", nil, func(_ *testing.T, c *Client) error {
+			return c.printPingSummary(&PingReport{Target: target, Sent: 1, Received: 1})
+		}},
+		{"check", nil, func(_ *testing.T, c *Client) error {
+			return c.PrintCheckResults(&CheckReport{Target: target})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient(append(tc.opts, WithStdout(failWriter{}), WithColorMode("never"))...)
+			require.NoError(t, c.Validate())
+			assert.ErrorIs(t, tc.print(t, c), errWriteFailed)
+		})
+	}
+
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+		server := newBurstCloseServer(t, []string{"a", "b"})
+		c := NewClient(WithMode(ModeStream), WithCount(0), WithTextMessages([]string{"start"}),
+			WithStdout(failWriter{}))
+		require.NoError(t, c.Validate())
+		assert.ErrorIs(t, c.StreamSubscription(t.Context(), server), errWriteFailed)
+	})
+}

@@ -31,7 +31,7 @@ func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error
 	if c.output == OutputText {
 		fmt.Fprintln(c.out())
 	}
-	return nil
+	return c.writeErr()
 }
 
 // streamEndErr reports how a stream that ended without a caller interrupt failed its contract:
@@ -398,20 +398,29 @@ func (c *Client) StreamSubscription(ctx context.Context, target *url.URL) error 
 	}
 	defer wsClient.Close()
 
-	if !c.quiet {
-		result := wsClient.ExtractResult()
-		if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
-			subscription.Cancel()
-			<-subscription.Done()
-			return err
-		}
-		if c.output == OutputText {
-			fmt.Fprintln(c.out())
-			fmt.Fprintln(c.out(), c.colorizeOrange("Streaming subscription events"))
-		}
+	if err := c.printStreamHeader(wsClient); err != nil {
+		subscription.Cancel()
+		<-subscription.Done()
+		return err
 	}
-
 	return c.runSubscriptionLoop(ctx, wsClient, subscription, target)
+}
+
+// printStreamHeader prints the request details and, in text mode, the streaming banner. -q
+// suppresses both.
+func (c *Client) printStreamHeader(wsClient *wsstat.WSStat) error {
+	if c.quiet {
+		return nil
+	}
+	result := wsClient.ExtractResult()
+	if err := c.PrintRequestDetails(&MeasurementResult{Result: result}); err != nil {
+		return err
+	}
+	if c.output == OutputText {
+		fmt.Fprintln(c.out())
+		fmt.Fprintln(c.out(), c.colorizeOrange("Streaming subscription events"))
+	}
+	return c.writeErr()
 }
 
 // StreamSubscriptionOnce establishes a WebSocket connection, receives exactly one event,

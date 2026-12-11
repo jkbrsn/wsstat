@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -92,8 +93,9 @@ type Client struct {
 	debugW io.Writer // destination for debug logs; nil uses os.Stderr
 
 	// Writers
-	stdout io.Writer // destination for run output; nil uses os.Stdout
-	stderr io.Writer // destination for diagnostics; nil uses os.Stderr
+	stdout io.Writer  // destination for run output; nil uses os.Stdout
+	stderr io.Writer  // destination for diagnostics; nil uses os.Stderr
+	ow     *errWriter // stdout wrapper recording the first write error; built on first use
 }
 
 // Option configures a Client.
@@ -275,7 +277,7 @@ func WithStdout(w io.Writer) Option {
 }
 
 // WithStderr sets the destination for diagnostics such as per-frame subscription errors
-// (default os.Stderr).
+// (default os.Stderr). Diagnostics are best effort: a failed write does not fail the run.
 func WithStderr(w io.Writer) Option {
 	return func(c *Client) { c.stderr = w }
 }
@@ -288,8 +290,39 @@ func (c *Client) stdoutW() io.Writer {
 	return c.stdout
 }
 
-// out returns the writer every output routine prints to.
-func (c *Client) out() io.Writer { return c.stdoutW() }
+// out returns the writer every output routine prints to. It records the first write error
+// and drops later writes, so print routines write unchecked and report via writeErr.
+func (c *Client) out() io.Writer {
+	if c.ow == nil {
+		c.ow = &errWriter{w: c.stdoutW()}
+	}
+	return c.ow
+}
+
+// writeErr returns the first output write error, or nil. Every print routine returns it, so a
+// closed or full stdout fails the run under every output mode.
+func (c *Client) writeErr() error {
+	if c.ow == nil || c.ow.err == nil {
+		return nil
+	}
+	return fmt.Errorf("failed to write output: %w", c.ow.err)
+}
+
+// errWriter wraps a writer and records its first error. Once a write fails, every later write
+// is dropped and returns that error.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	e.err = err
+	return n, err
+}
 
 // errOut returns the diagnostics writer, defaulting to os.Stderr.
 func (c *Client) errOut() io.Writer {
