@@ -805,3 +805,21 @@ func TestFinishSubscriptionWriteError(t *testing.T) {
 		})
 	}
 }
+
+// TestPeriodicSummaryQuiet pins that -q suppresses the whole --summary-interval tick, including
+// the blank separator line that follows a printed summary.
+func TestPeriodicSummaryQuiet(t *testing.T) {
+	t.Parallel()
+	target := newBurstCloseServer(t, nil)
+	c := NewClient(WithMode(ModeStream), WithQuiet(true), WithTextMessages([]string{"start"}),
+		WithSummaryInterval(time.Second))
+	require.NoError(t, c.Validate())
+
+	wsClient, subscription, err := c.openSubscription(t.Context(), target)
+	require.NoError(t, err)
+	defer wsClient.Close()
+	defer subscription.Cancel()
+
+	out := captureOutput(t, c, func() error { return c.periodicSummary(wsClient, target) })
+	assert.Empty(t, out)
+}

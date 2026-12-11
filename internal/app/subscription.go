@@ -22,9 +22,12 @@ func (c *Client) handleSubscriptionTick(target *url.URL, result *wsstat.Result) 
 }
 
 // periodicSummary prints a --summary-interval snapshot, followed by a separating blank line in
-// text mode.
+// text mode. -q suppresses both.
 func (c *Client) periodicSummary(wsClient *wsstat.WSStat, target *url.URL) error {
-	if err := c.handleSubscriptionTick(target, wsClient.ExtractResult()); err != nil {
+	if c.quiet {
+		return nil
+	}
+	if err := c.printSubscriptionSummary(target, wsClient.ExtractResult()); err != nil {
 		return err
 	}
 	if c.output == OutputText {
