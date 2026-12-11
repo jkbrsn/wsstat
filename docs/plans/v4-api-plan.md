@@ -228,3 +228,4 @@ Each phase leaves the tree green; 1–2 are mechanical, 3–4 carry the behavior
 - Should `WriteMessage` optionally block until wire-write (a `WriteMessageSync` or option) for callers who want hard delivery confirmation? Deferred unless a concrete consumer asks.
 - Keep any getters on `app.Client`, or have cmd/wsstat track the three values it needs from its own flags? Cosmetic; decide at implementation.
 - Drop `Result.DNSLookupDone`? It always equals `DNSLookup` (DNS is the first phase), so it carries no information; removing it is a breaking change, so v4 only.
+- Return the partial `Result` from `Measure*` on a post-dial failure? Today a read or ping error returns a nil `Result`, discarding the handshake timings already measured; returning a non-nil `Result` alongside an error changes the contract, so v4 only.
