@@ -77,6 +77,30 @@ func TestWithBufferSize(t *testing.T) {
 		assert.Equal(t, 0, cap(ws.readChan))
 		assert.Equal(t, 0, cap(ws.writeChan))
 	})
+
+	t.Run("negative buffer size clamps to unbuffered", func(t *testing.T) {
+		ws := New(WithBufferSize(-1))
+		defer ws.Close()
+
+		assert.Equal(t, 0, cap(ws.readChan))
+		assert.Equal(t, 0, cap(ws.writeChan))
+	})
+}
+
+// TestWithTimeoutNonPositive verifies that a zero or negative timeout keeps the default
+// instead of failing every bounded read, write and dial at once.
+func TestWithTimeoutNonPositive(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		ws := New(WithTimeout(d))
+		assert.Equal(t, defaultTimeout, ws.timeout, "timeout %v", d)
+
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		ws.WriteMessage(TextMessage, []byte("hi"))
+		_, p, err := ws.ReadMessage()
+		require.NoError(t, err, "timeout %v", d)
+		assert.Equal(t, "hi", string(p))
+		ws.Close()
+	}
 }
 
 func TestDial(t *testing.T) {

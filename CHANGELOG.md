@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
+- (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
 - (lib) Closing a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling.
 
 ### Security

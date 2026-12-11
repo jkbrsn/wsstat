@@ -175,6 +175,12 @@ func New(opts ...Option) *WSStat {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	// A non-positive timeout would fail every bounded read and write at once, and a negative
+	// buffer size would panic in make.
+	if cfg.timeout <= 0 {
+		cfg.timeout = defaultTimeout
+	}
+	cfg.bufferSize = max(cfg.bufferSize, 0)
 	// Resolve the read limit: 0 (unset) uses the default; negative disables the limit.
 	if cfg.readLimit == 0 {
 		cfg.readLimit = defaultReadLimit
@@ -1294,13 +1300,15 @@ type options struct {
 	discardReads bool
 }
 
-// WithBufferSize sets the buffer size for read/write/pong channels.
+// WithBufferSize sets the buffer size for the read and write channels. A negative value is
+// treated as 0 (unbuffered).
 func WithBufferSize(n int) Option { return func(o *options) { o.bufferSize = n } }
 
 // WithLogger sets the logger for the WSStat instance.
 func WithLogger(logger zerolog.Logger) Option { return func(o *options) { o.logger = logger } }
 
-// WithTimeout sets the timeout used for dialing and read deadlines.
+// WithTimeout sets the timeout used for dialing and read deadlines. Zero or negative keeps
+// the default (5s).
 func WithTimeout(d time.Duration) Option { return func(o *options) { o.timeout = d } }
 
 // WithUnboundedReads drops the read pump's per-read timeout so an idle connection is not torn
