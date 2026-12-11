@@ -91,7 +91,8 @@ func exitCode(err error) int {
 
 // TestRunStreamEndContract pins the stream exit contract: a stream that ends on its own before
 // -c N frames arrived, or on an abnormal close, exits 1 with the reason; a normal close after
-// the count was met, or an unbounded stream closed normally, exits 0.
+// the count was met, or an unbounded stream closed normally, exits 0. A row with runs > 1
+// repeats to catch a scheduling race.
 func TestRunStreamEndContract(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -100,28 +101,34 @@ func TestRunStreamEndContract(t *testing.T) {
 		args    []string
 		code    int
 		errText string
+		runs    int
 	}{
 		{"count above frames exits 1", 3, false, []string{"-c", "5"}, exitRuntime,
-			"stream ended after 3 of 5 messages"},
-		{"count equal to frames exits 0", 3, false, []string{"-c", "3"}, 0, ""},
-		{"count below frames exits 0", 3, false, []string{"-c", "2"}, 0, ""},
-		{"unbounded normal close exits 0", 3, false, nil, 0, ""},
-		{"unbounded abrupt close exits 1", 3, true, nil, exitRuntime, "stream ended: "},
+			"stream ended after 3 of 5 messages", 0},
+		{"count equal to frames exits 0", 3, false, []string{"-c", "3"}, 0, "", 0},
+		{"count below frames exits 0", 3, false, []string{"-c", "2"}, 0, "", 0},
+		{"unbounded normal close exits 0", 3, false, nil, 0, "", 0},
+		{"unbounded abrupt close exits 1", 3, true, nil, exitRuntime, "stream ended: ", 0},
 		{"json count above frames exits 1", 1, false, []string{"-c", "2", "-o", "json"},
-			exitRuntime, "stream ended after 1 of 2 messages"},
+			exitRuntime, "stream ended after 1 of 2 messages", 0},
+		// The server drops right after the last counted frame, racing the loop's Cancel.
+		{"count met then abrupt drop exits 0", 3, true, []string{"-c", "3", "-o", "raw"}, 0, "",
+			40},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			url := burstCloseServer(t, tc.frames, tc.abrupt)
 			args := append([]string{"-t", "start"}, tc.args...)
-			code, _, err := runCaptured(t, runStream, append(args, url))
-			assert.Equal(t, tc.code, code)
-			if tc.errText == "" {
-				assert.NoError(t, err)
-				return
+			args = append(args, url)
+			for run := range max(tc.runs, 1) {
+				code, _, err := runCaptured(t, runStream, args)
+				require.Equal(t, tc.code, code, "run %d: %v", run, err)
+				if tc.errText == "" {
+					continue
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.errText)
 			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.errText)
 		})
 	}
 }

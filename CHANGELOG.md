@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or on anything other than a normal or going-away close; it used to exit 0. An unbounded stream closed normally still exits 0.
+- `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or ends an unbounded run on anything other than a normal or going-away close; it used to exit 0. A run that received its `-c N` frames, or an unbounded stream closed normally, still exits 0.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
 - (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
 

@@ -681,6 +681,7 @@ func TestStreamEndErr(t *testing.T) {
 		want  string
 	}{
 		{"count met, canceled", 2, 2, context.Canceled, ""},
+		{"count met, EOF", 2, 2, io.EOF, ""},
 		{"count met, nil", 2, 2, nil, ""},
 		{"unbounded, normal close", 0, 3, normal, ""},
 		{"unbounded, going away", 0, 3, goingAway, ""},
