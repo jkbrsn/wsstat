@@ -125,9 +125,11 @@ func entryByID(t *testing.T, r *CheckReport, id string) CheckEntry {
 }
 
 func TestRunCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
+		fast    bool        // use newCheckClientFast: the server forces timeout paths
 		id      string      // check to assert (empty means assert whole report)
 		want    CheckStatus // expected status for id
 		assert  func(*testing.T, *CheckReport)
@@ -163,6 +165,7 @@ func TestRunCheck(t *testing.T) {
 		{
 			name:    "close without echo warns close-echo",
 			handler: noCloseEchoHandler,
+			fast:    true,
 			id:      checkCloseEcho,
 			want:    CheckWarn,
 		},
@@ -170,8 +173,13 @@ func TestRunCheck(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			target := newCheckServer(t, tc.handler)
-			report, err := newCheckClient().RunCheck(t.Context(), target)
+			c := newCheckClient()
+			if tc.fast {
+				c = newCheckClientFast()
+			}
+			report, err := c.RunCheck(t.Context(), target)
 			require.NoError(t, err)
 			require.Len(t, report.Entries, len(checkOrder))
 			if tc.assert != nil {
@@ -231,12 +239,14 @@ func acceptBadVersionHandler(w http.ResponseWriter, r *http.Request) {
 
 // noCloseEchoHandler completes the handshake but never answers the closing handshake: it reads
 // and discards frames (never echoing a close) until the client goes away or a deadline fires.
+// The deadline outlasts newCheckClientFast's close grace, so the client gives up waiting for
+// the echo before the server drops the connection.
 func noCloseEchoHandler(w http.ResponseWriter, r *http.Request) {
 	conn, ok := rawUpgrade(w, r, nil)
 	if !ok {
 		return
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	_, _ = io.Copy(io.Discard, conn)
 	_ = conn.Close()
 }
@@ -295,6 +305,7 @@ func silentHandler(w http.ResponseWriter, r *http.Request) {
 // exercises: a server that never pongs fails behavior.ping-pong, and one that swallows a
 // fragmented message fails behavior.fragmentation.
 func TestRunCheckNoPong(t *testing.T) {
+	t.Parallel()
 	target := newCheckServer(t, silentHandler)
 	report, err := newCheckClientFast().RunCheck(t.Context(), target)
 	require.NoError(t, err)
@@ -487,6 +498,7 @@ func closeWrongCodeHandler(w http.ResponseWriter, r *http.Request) {
 // TestRunCheckCloseBranches covers the close-echo outcomes the mirroring echo server cannot
 // reach: a non-1000 registered echo warns, and a fresh-connection dial failure skips.
 func TestRunCheckCloseBranches(t *testing.T) {
+	t.Parallel()
 	t.Run("non-1000 registered code warns", func(t *testing.T) {
 		target := newCheckServer(t, closeWrongCodeHandler)
 		report, err := newCheckClientFast().RunCheck(t.Context(), target)
