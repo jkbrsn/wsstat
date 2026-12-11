@@ -1054,7 +1054,9 @@ func TestSubscriptionInternalTeardownReportsError(t *testing.T) {
 		}
 		ws.Close()
 
-		assert.Error(t, ws.ExtractResult().Subscriptions[sub.ID].Error)
+		subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
+		require.Error(t, subErr)
+		assert.NotErrorIs(t, subErr, context.Canceled, "the failure, not the teardown's cancel")
 	})
 }
 
@@ -2145,6 +2147,11 @@ func TestSubscriptionCancelReportsNilError(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.CloseNow() }()
+		// Start pumping only after the subscribe frame: frames that arrive before the
+		// subscription exists queue for ReadMessage and would back up the read pump.
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
 		ctx := conn.CloseRead(r.Context())
 		for {
 			if err := conn.Write(ctx, websocket.MessageText, []byte("frame")); err != nil {
@@ -2159,7 +2166,7 @@ func TestSubscriptionCancelReportsNilError(t *testing.T) {
 	for i := range 200 {
 		ws := New()
 		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
-		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{Payload: []byte("sub")})
 		require.NoError(t, err)
 		select {
 		case <-sub.Updates():
@@ -2171,5 +2178,27 @@ func TestSubscriptionCancelReportsNilError(t *testing.T) {
 		stats := ws.ExtractResult().Subscriptions[sub.ID]
 		ws.Close()
 		assert.NoError(t, stats.Error, "iteration %d", i)
+	}
+}
+
+// TestSubscriptionDialCancelReportsNilError pins that canceling the dial context (the CLI's
+// SIGINT path) ends a live subscription like Cancel: a nil Error and no error envelope. The
+// read pump's aborted read used to be delivered as a subscription error and kept as Error on
+// about half the runs; the iterations give that race room to show.
+func TestSubscriptionDialCancelReportsNilError(t *testing.T) {
+	for i := range 40 {
+		ctx, cancel := context.WithCancel(t.Context())
+		ws := New()
+		require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+		sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+		require.NoError(t, err)
+
+		cancel()
+		<-sub.Done()
+		for msg := range sub.Updates() {
+			assert.NoError(t, msg.Err, "iteration %d: error envelope delivered", i)
+		}
+		ws.Close()
+		assert.NoError(t, ws.ExtractResult().Subscriptions[sub.ID].Error, "iteration %d", i)
 	}
 }

@@ -168,6 +168,10 @@ type WSStat struct {
 	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
 	// recordCloseEcho must not fabricate an echo from it.
 	closeEchoLost atomic.Bool
+	// pumpErr is the error that made a pump give up on the connection, first write wins. It is
+	// what subscriptions report when the resulting teardown ends them; nil when the connection
+	// ended by cancellation (Close, or the dial context).
+	pumpErr atomic.Pointer[error]
 }
 
 // New creates and returns a new WSStat instance. To adjust channel buffer size or timeouts,
@@ -417,7 +421,16 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	ws.dispatchIncoming(read)
+	if errors.Is(ws.ctx.Err(), context.Canceled) {
+		// The read was aborted by cancellation, not by the peer: the caller canceled the dial
+		// context or called Close, or a teardown after another pump's failure canceled it.
+		// The aborted read is not a subscription error; end subscriptions with the failure
+		// that caused the teardown, if any.
+		ws.finalizeSubscriptions(ws.terminalErr())
+	} else {
+		ws.recordPumpErr(read.err)
+		ws.dispatchIncoming(read)
+	}
 	select {
 	case ws.readChan <- read:
 	case <-ws.ctx.Done():
@@ -555,6 +568,7 @@ func (ws *WSStat) writePump() {
 			cancel()
 			if err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
+				ws.recordPumpErr(err)
 				return
 			}
 		}
@@ -1010,6 +1024,30 @@ func (ws *WSStat) CloseWith(code int, reason string) error {
 	return nil
 }
 
+// recordPumpErr records the error that made a pump give up on the connection; the first one wins.
+func (ws *WSStat) recordPumpErr(err error) {
+	ws.pumpErr.CompareAndSwap(nil, &err)
+}
+
+// terminalErr is the error subscriptions report when a teardown ends them: the pump failure that
+// caused it, else the connection context's deadline error, else nil for a cancellation.
+func (ws *WSStat) terminalErr() error {
+	if p := ws.pumpErr.Load(); p != nil {
+		return *p
+	}
+	if err := ws.ctx.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// finalizeSubscriptions ends every active subscription with finalErr.
+func (ws *WSStat) finalizeSubscriptions(finalErr error) {
+	for _, state := range ws.activeSubscriptions() {
+		ws.finalizeSubscription(state, finalErr)
+	}
+}
+
 // Close closes the WebSocket connection and cleans up the WSStat instance. Subscriptions it
 // ends report a nil SubscriptionStats.Error.
 // Sets result times: CloseDone
@@ -1041,9 +1079,7 @@ func (ws *WSStat) teardown() {
 		// Now stop the pumps and finalize subscriptions.
 		ws.cancel()
 
-		for _, state := range ws.activeSubscriptions() {
-			ws.finalizeSubscription(state, context.Canceled)
-		}
+		ws.finalizeSubscriptions(ws.terminalErr())
 
 		ws.resultMu.Lock()
 		ws.calculateResultLocked()
