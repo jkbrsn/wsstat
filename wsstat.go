@@ -178,6 +178,11 @@ type WSStat struct {
 	// what subscriptions report when the resulting teardown ends them; nil when the connection
 	// ended by cancellation (Close, or the dial context).
 	pumpErr atomic.Pointer[error]
+	// writeMu is held by the write pump across a write and the recording of its failure, so
+	// the read pump can wait out a write whose timeout closed the connection under it.
+	writeMu sync.Mutex
+	// readFailed is closed once the read pump has recorded the error that ended its reads.
+	readFailed chan struct{}
 }
 
 // New creates and returns a new WSStat instance. To adjust channel buffer size or timeouts,
@@ -219,6 +224,7 @@ func New(opts ...Option) *WSStat {
 		readCtx:                   readCtx,
 		readCancel:                readCancel,
 		readChan:                  make(chan *wsRead, cfg.bufferSize),
+		readFailed:                make(chan struct{}),
 		writeChan:                 make(chan *wsWrite, cfg.bufferSize),
 		timeout:                   cfg.timeout,
 		closeGrace:                cfg.closeGrace,
@@ -445,24 +451,20 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	ctxErr := ws.ctx.Err()
-	if errors.Is(ctxErr, context.Canceled) {
-		// The read was ended by cancellation, not by the peer: the caller canceled the dial
-		// context or called Close, or a teardown after another pump's failure canceled it.
-		// The read's error (an aborted read, or the peer's echo of the Close frame a canceled
-		// dial context triggers) is not a subscription error; end subscriptions with the
-		// failure that caused the teardown, if any.
-		ws.finalizeSubscriptions(ws.terminalErr())
-	} else {
-		if ctxErr != nil {
-			// The dial context's deadline began the teardown; the read's error is only its
-			// fallout (the peer's echo of the Close frame, or the forced close), so report
-			// the deadline instead.
-			read.err = ctxErr
-		}
-		ws.recordPumpErr(read.err)
+	if ws.recordReadErr(read.err) {
 		ws.dispatchIncoming(read)
+	} else {
+		// The read was cut short by a teardown, not by the peer: the caller closed, the dial
+		// context ended, or the write pump failed. The aborted read is not a subscription
+		// error; report the teardown's cause, if any, in its place.
+		if err := ws.terminalErr(); err != nil {
+			read.err = err
+		}
+		ws.finalizeSubscriptions(ws.terminalErr())
 	}
+	// Release a write pump waiting to tear down only once subscriptions have the error, and
+	// before the hand-off below, which can block on a full readChan.
+	close(ws.readFailed)
 	select {
 	case ws.readChan <- read:
 	case <-ws.ctx.Done():
@@ -566,10 +568,25 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 	}, deadlineHit
 }
 
+// awaitReadCause is the write pump's wait after a write lost its connection to something else:
+// the read pump, failing on the same closed connection, records the real cause before teardown
+// can mask it. Bounded, so a read pump stuck handing off its error cannot wedge the teardown.
+func (ws *WSStat) awaitReadCause() {
+	select {
+	case <-ws.readFailed:
+	case <-ws.ctx.Done():
+	case <-time.After(ws.timeout):
+	}
+}
+
 // writePump writes messages to the WebSocket connection.
 func (ws *WSStat) writePump() {
+	fallout := false
 	defer func() {
 		ws.wgPumps.Done()
+		if fallout {
+			ws.awaitReadCause()
+		}
 		ws.teardown()
 	}()
 
@@ -598,14 +615,21 @@ func (ws *WSStat) writePump() {
 			}
 
 			writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
+			ws.writeMu.Lock()
 			err := conn.Write(writeCtx, toCoderType(write.messageType), write.data)
 			cancel()
+			// A write failing with net.ErrClosed lost its connection to something else (the read
+			// bound's cancel, a teardown): that is fallout, not the cause. The write's own
+			// timeout surfaces as its context error.
+			if err != nil && !errors.Is(err, net.ErrClosed) && ws.recordPumpErr(err) {
+				// Report the failure while holding writeMu: the read pump may already be
+				// failing on the connection the write's timeout closed, and waits for this.
+				ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
+			}
+			ws.writeMu.Unlock()
 			if err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
-				// As in the read pump, a write aborted by cancellation is not a pump failure.
-				if !errors.Is(ws.ctx.Err(), context.Canceled) {
-					ws.recordPumpErr(err)
-				}
+				fallout = errors.Is(err, net.ErrClosed)
 				return
 			}
 		}
@@ -940,6 +964,10 @@ func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	}
 	select {
 	case <-ws.ctx.Done():
+		// A write failure tears down without a read to carry it; report it over the cancel.
+		if err := ws.terminalErr(); err != nil {
+			return 0, nil, classifyReadErr(err)
+		}
 		return 0, nil, ws.ctx.Err()
 	case msg := <-ws.readChan:
 		return ws.handleRead(msg)
@@ -1075,9 +1103,25 @@ func (ws *WSStat) CloseWith(code int, reason string) error {
 	return nil
 }
 
-// recordPumpErr records the error that made a pump give up on the connection; the first one wins.
-func (ws *WSStat) recordPumpErr(err error) {
-	ws.pumpErr.CompareAndSwap(nil, &err)
+// recordPumpErr records err as the failure that ends the connection and reports whether it did:
+// not when a teardown is already under way (err is then its fallout, not its cause), or when
+// another pump's failure was recorded first.
+func (ws *WSStat) recordPumpErr(err error) bool {
+	if ws.closed.Load() || ws.ctx.Err() != nil {
+		return false
+	}
+	return ws.pumpErr.CompareAndSwap(nil, &err)
+}
+
+// recordReadErr is recordPumpErr for the read pump. A read failing with net.ErrClosed means our
+// side closed the connection, which coder does when a write times out, before the write returns:
+// wait out any in-flight write so its failure, the cause, is recorded first.
+func (ws *WSStat) recordReadErr(err error) bool {
+	if errors.Is(err, net.ErrClosed) {
+		ws.writeMu.Lock()
+		defer ws.writeMu.Unlock()
+	}
+	return ws.recordPumpErr(err)
 }
 
 // terminalErr is the error subscriptions report when a teardown ends them: the pump failure that

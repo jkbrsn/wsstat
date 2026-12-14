@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl-C and `ping --deadline` now end the connection with a WebSocket close frame (status 1000), so the server sees a normal closure instead of an abrupt disconnect (1006).
 - `stream --once -q` no longer prints a blank line before the event.
 - `stream -q --summary-interval` no longer prints a blank line at each interval.
+- `stream` against a peer that stops reading now reports the write that timed out as the subscription error and in the summary, instead of `failed to get reader: use of closed network connection`.
 - (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. A `PingPongContext` context that ends while the ping is being written no longer drops the connection either.
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
 - (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
@@ -47,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) Retrying `DialContext` on the same instance after a failed dial no longer reports the failed attempt's DNS, TCP and TLS timings, which could come out negative.
 - (lib) `Subscription.Cancel` now always reports a nil `SubscriptionStats.Error`; a frame arriving while the cancel took effect could make it report `context canceled`.
 - (lib) Canceling the context passed to `DialContext` ends live subscriptions with a nil `SubscriptionStats.Error`, like `Cancel`, and no longer delivers the aborted read as an error message on `Updates`.
-- (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling. A connection failure or server-initiated close still reports its error.
+- (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling, and it no longer delivers the peer's close echo as an error message on `Updates` (so a racing `SubscribeOnce` reports the subscription closed, as with `Cancel`). A connection failure or server-initiated close still reports its error.
+- (lib) When the context passed to `DialContext` hits its deadline, live subscriptions end with exactly `context.DeadlineExceeded` and no error message on `Updates`; the aborted read used to be delivered, and the reported error text depended on scheduling.
+- (lib) A write that times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage` (so `MeasureText`), instead of the follow-on `failed to get reader: use of closed network connection` or `context canceled`.
 - The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
 - (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
 
