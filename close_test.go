@@ -325,7 +325,10 @@ func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
 				require.Eventually(t, func() bool {
 					return time.Since(time.Unix(0, lastWrite.Load())) > time.Second
 				}, 10*time.Second, 10*time.Millisecond, "the client never stopped reading")
-				require.NoError(t, ws.CloseWith(1000, ""))
+				// The pump may have torn down first on a starved runner; -1 must hold either way.
+				if err := ws.CloseWith(1000, ""); err != nil {
+					require.ErrorIs(t, err, ErrClosed)
+				}
 			}
 			require.Eventually(t, func() bool { return ws.closed.Load() },
 				15*time.Second, 5*time.Millisecond, "no pong write ever stalled and tore down")
@@ -424,7 +427,7 @@ func TestRecordCloseEchoWaitsOutWrite(t *testing.T) {
 					return true
 				default:
 				}
-				return parkedOnLock("recordCloseEcho")
+				return parkedOnLock("recordCloseEcho", "TestRecordCloseEchoWaitsOutWrite")
 			}, 5*time.Second, time.Millisecond, "recordCloseEcho never ran")
 			select {
 			case <-recorded:
@@ -440,13 +443,23 @@ func TestRecordCloseEchoWaitsOutWrite(t *testing.T) {
 	}
 }
 
-// parkedOnLock reports whether a goroutine running fn is parked acquiring a sync mutex.
-func parkedOnLock(fn string) bool {
+// parkedOnLock reports whether a goroutine running fn, started by test, is parked acquiring
+// a sync mutex.
+func parkedOnLock(fn, test string) bool {
 	buf := make([]byte, 1<<20)
-	buf = buf[:runtime.Stack(buf, true)]
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
 	for g := range strings.SplitSeq(string(buf), "\n\n") {
 		header, _, _ := strings.Cut(g, "\n")
-		if strings.Contains(header, "[sync.") && strings.Contains(g, "."+fn+"(") {
+		_, creator, _ := strings.Cut(g, "created by ")
+		if strings.Contains(header, "[sync.") && strings.Contains(g, "."+fn+"(") &&
+			strings.Contains(creator, "."+test+".") {
 			return true
 		}
 	}
