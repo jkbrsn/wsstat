@@ -37,6 +37,11 @@ parts:
     source:
       - on amd64: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
       - on arm64: https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
+    # SHA-256 from https://go.dev/dl/; update with the URLs. scripts/check-go-version.sh
+    # compares each with go.dev's published hash.
+    source-checksum:
+      - on amd64: sha256/174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+      - on arm64: sha256/6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
     source-type: tar
     override-build: |
       install -d "${CRAFT_PART_INSTALL}/usr/local/go"
@@ -61,8 +66,9 @@ parts:
       - GOSUMDB: "sum.golang.org"
     override-pull: |
       craftctl default
-      if git describe --tags --abbrev=7 >/tmp/wsstat.version 2>/dev/null; then
-        craftctl set version="$(cat /tmp/wsstat.version)"
+      # Strip the tag's v so the snap matches the release binaries (3.4.1, not v3.4.1).
+      if v=$(git describe --tags --abbrev=7 2>/dev/null); then
+        craftctl set version="${v#v}"
       else
         craftctl set version="$(git rev-parse --short HEAD)"
       fi

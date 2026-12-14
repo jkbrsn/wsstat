@@ -270,6 +270,20 @@ type wsTimings struct {
 	mu sync.Mutex // Protects messageWrites and messageReads
 }
 
+// resetDial clears what a previous, failed dial on this instance recorded, so a retry
+// that fails earlier than the last attempt does not report that attempt's stamps.
+func (ws *WSStat) resetDial() {
+	ws.resultMu.Lock()
+	defer ws.resultMu.Unlock()
+	ws.timings.dnsLookupDone = time.Time{}
+	ws.timings.tcpStart = time.Time{}
+	ws.timings.tcpConnected = time.Time{}
+	ws.timings.tlsHandshakeDone = time.Time{}
+	ws.timings.wsHandshakeDone = time.Time{}
+	ws.result.IPs = nil
+	ws.result.TLSState = nil
+}
+
 // calculateResultLocked calculates the durations of each phase of the WebSocket connection
 // based on the current state of the WSStat timings. The caller must hold ws.resultMu.
 // Note: if there haven't been as many message reads as writes, MessageRTT will be 0.
@@ -623,6 +637,7 @@ func (ws *WSStat) DialContext(
 	if ws.compress {
 		compression = websocket.CompressionContextTakeover
 	}
+	ws.resetDial()
 	ws.timings.dialStart = time.Now()
 	conn, resp, err := websocket.Dial(ws.ctx, targetURL.String(), &websocket.DialOptions{
 		HTTPClient:      ws.httpClient,

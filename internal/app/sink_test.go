@@ -100,7 +100,7 @@ func TestStreamSubscriptionRecordsToSink(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- c.StreamSubscription(ctx, server.wsURL) }()
 
-	<-server.ready
+	server.waitReady(t)
 	server.events <- `{"event":1}`
 	server.events <- `{"event":2}`
 
