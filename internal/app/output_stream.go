@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jkbrsn/wsstat/v3"
 )
 
@@ -115,7 +116,7 @@ func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats
 				fmt.Fprintf(w, "  Dropped (buffer full): %d\n", stats.Dropped)
 			}
 			if stats.Error != nil {
-				fmt.Fprintf(w, "  Error: %v\n", stats.Error)
+				fmt.Fprintf(w, "  %s\n", endNote(stats.Error, "Error: ", "Closed: "))
 			}
 		}
 		return
@@ -135,8 +136,21 @@ func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats
 			fmt.Fprintf(w, ", %d dropped", stats.Dropped)
 		}
 		if stats.Error != nil {
-			fmt.Fprintf(w, " (error: %v)", stats.Error)
+			fmt.Fprintf(w, " (%s)", endNote(stats.Error, "error: ", "closed: "))
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+// endNote describes how a subscription ended: a normal or going-away close is a clean end,
+// anything else is an error.
+func endNote(err error, errPrefix, closePrefix string) string {
+	if !isNormalClose(err) {
+		return fmt.Sprintf("%s%v", errPrefix, err)
+	}
+	code := wsstat.CloseStatus(err)
+	if websocket.StatusCode(code) == websocket.StatusGoingAway {
+		return fmt.Sprintf("%s%d (going away)", closePrefix, code)
+	}
+	return fmt.Sprintf("%s%d (normal)", closePrefix, code)
 }

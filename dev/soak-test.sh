@@ -119,6 +119,12 @@ recv_limit_skips_sends() {
 	[[ $(grep -c '"type":"subscription_message"' "$OUTF") -eq 1 ]] &&
 		! grep -q '"method":"unsubscribe"' "$OUTF"
 }
+stream_server_close_clean() {
+	# A server-initiated normal close ends the stream cleanly: exit 0, and the
+	# summary shows the close instead of an Error line.
+	"$B" stream -t s "$WS_URL/stream?rate=20&count=2" >"$OUTF" 2>/dev/null || return 1
+	! grep -q "Error:" "$OUTF" && grep -q "Closed: 1000 (normal)" "$OUTF"
+}
 send_delay_staggers() {
 	# --send-delay's only failure mode is being ignored (an undelayed conversation
 	# still arrives in order): two sends 600ms apart put a floor on the wall clock.
@@ -479,6 +485,8 @@ pred "stream repeated -t conversation is ordered" multi_send_ordered
 pred "stream -c 1 skips the remaining sends" recv_limit_skips_sends
 # --send-delay observably staggers the sends rather than being dropped.
 pred "stream --send-delay staggers sends" send_delay_staggers
+# A server normal close prints a Closed line in the summary, not an Error line.
+pred "stream server close is not an error" stream_server_close_clean
 
 section "EFFECT: -o json is valid, schema-stable JSON"
 if [[ $HAVE_JQ -eq 1 ]]; then
