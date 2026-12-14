@@ -61,6 +61,7 @@ Every path is served on both `ws://` (17080) and `wss://` (17443).
 dev/
 ├── README.md            # this file
 ├── run.sh               # stack up/down + run smoke|soak; `up` mode for manual use
+├── mock-addr.sh         # sourced by both suites: --resolve values derived from WS_URL
 ├── docker-compose.yaml  # single mock-ws service + healthcheck
 ├── smoke-test.sh        # wsstat feature matrix vs. mock paths (one case per feature)
 ├── soak-test.sh         # wsstat flag-combination matrix (positive/reject/effect)

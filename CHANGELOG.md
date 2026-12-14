@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. A `PingPongContext` context that ends while the ping is being written no longer drops the connection either.
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
 - (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
+- (dev) `dev/smoke-test.sh` and `dev/soak-test.sh` pass against a mock on non-default ports set with `WS_URL`/`WSS_URL`, and stopping `dev/run.sh up` with SIGTERM no longer leaves a `sleep` process behind.
 - (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
 - (lib) `ExtractResult` before a dial, or after a failed one, reports 0 for every phase that did not start or finish instead of negative durations and a `TotalTime` of about 56 years.
 - (lib) Retrying `DialContext` on the same instance after a failed dial no longer reports the failed attempt's DNS, TCP and TLS timings, which could come out negative.
