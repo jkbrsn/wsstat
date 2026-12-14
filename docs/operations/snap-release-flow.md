@@ -64,8 +64,9 @@ revisions of a release together so the channels stay in step across architecture
   session, so CI never needs rights beyond upload + edge.
 - **Version label:** `snap/snapcraft.yaml`'s `override-pull` runs
   `git describe --tags --abbrev=7`. The `snap` job checks out the release tag first so
-  the revision reads as the clean tag (e.g. `v2.2.1`) rather than a `-N-g<sha>` describe
-  from a later commit. This is why the job needs `fetch-depth: 0`.
+  the revision reads as the clean tag rather than a `-N-g<sha>` describe from a later
+  commit. This is why the job needs `fetch-depth: 0`. The leading `v` is stripped (e.g.
+  `2.2.1`), matching the release binaries.
 - **Architectures:** `snap/snapcraft.yaml` declares one `platforms` entry per
   architecture, each built natively. The `go-deps` part picks its Go tarball with
   `on <arch>` grammar (one URL and one `source-checksum` per architecture, the SHA-256

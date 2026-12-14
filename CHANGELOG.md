@@ -40,14 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
 - (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
 - (lib) `ExtractResult` before a dial, or after a failed one, reports 0 for every phase that did not start or finish instead of negative durations and a `TotalTime` of about 56 years.
+- (lib) Retrying `DialContext` on the same instance after a failed dial no longer reports the failed attempt's DNS, TCP and TLS timings, which could come out negative.
 - (lib) `Subscription.Cancel` now always reports a nil `SubscriptionStats.Error`; a frame arriving while the cancel took effect could make it report `context canceled`.
 - (lib) Canceling the context passed to `DialContext` ends live subscriptions with a nil `SubscriptionStats.Error`, like `Cancel`, and no longer delivers the aborted read as an error message on `Updates`.
 - (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling. A connection failure or server-initiated close still reports its error.
+- The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
 - (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
 
 ### Security
 
 - Upgraded to Go 1.27.5, fixing reachable standard-library vulnerabilities in `net/http`, `crypto/tls`, `crypto/x509` and `mime/multipart` (GO-2026-6603, GO-2026-6605, GO-2026-6607, GO-2026-6608, GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6613, GO-2026-6617, GO-2026-6809, GO-2026-6859, GO-2026-7049, GO-2026-7051, GO-2026-7052).
+- (dev) The snap build verifies the Go toolchain tarballs by SHA-256.
 
 ## [3.4.1] - 2026-08-27
 

@@ -65,8 +65,9 @@ parts:
       - GOSUMDB: "sum.golang.org"
     override-pull: |
       craftctl default
-      if git describe --tags --abbrev=7 >/tmp/wsstat.version 2>/dev/null; then
-        craftctl set version="$(cat /tmp/wsstat.version)"
+      # Strip the tag's v so the snap matches the release binaries (3.4.1, not v3.4.1).
+      if v=$(git describe --tags --abbrev=7 2>/dev/null); then
+        craftctl set version="${v#v}"
       else
         craftctl set version="$(git rev-parse --short HEAD)"
       fi
