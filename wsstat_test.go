@@ -1197,6 +1197,28 @@ func TestExtractResultWithoutDial(t *testing.T) {
 			assert.Zero(t, r.WSHandshakeDone)
 		})
 	}
+
+	// A retry that fails before DNS must not report the earlier attempt's stamps, which
+	// predate the new dial start.
+	t.Run("retry that fails earlier", func(t *testing.T) {
+		ws := New(WithTimeout(time.Second))
+		defer ws.Close()
+		require.Error(t, ws.DialContext(t.Context(), noUpgrade, http.Header{}))
+		require.NotZero(t, ws.ExtractResult().TCPConnected, "first attempt reached TCP")
+
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.Error(t, ws.DialContext(canceled, noUpgrade, http.Header{}))
+
+		r := ws.ExtractResult()
+		for phase, d := range durations(r) {
+			if phase == "TotalTime" { // runs from the new dial start
+				continue
+			}
+			assert.Zero(t, d, phase)
+		}
+		assert.Empty(t, r.IPs)
+	})
 }
 
 // TestOperationsBeforeDial verifies the not-established sentinel on a fresh, undialed instance.
