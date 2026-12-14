@@ -245,6 +245,101 @@ func stallingPeer(t *testing.T, n int64, then func(r io.Reader)) (*url.URL, <-ch
 	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}, stalled
 }
 
+// TestCloseEchoNotFabricatedMidPing pins the close-echo contract for PingPongContext's ping
+// write. The peer never reads and both ends shrink their socket buffers, so a flood of pings
+// soon fills them until one ping write blocks mid-frame; its timeout kills the connection, and
+// the closing handshake then runs on a dead conn. The peer never echoes a close, so any status
+// but -1 is fabricated.
+func TestCloseEchoNotFabricatedMidPing(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	stop, peerDone := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-peerDone
+	})
+	go func() {
+		defer close(peerDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.(*net.TCPConn).SetReadBuffer(1)
+		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
+			return
+		}
+		<-stop // hold the connection open without reading
+	}()
+
+	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond),
+		WithUnboundedReads())
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	nc := ws.netConn.Load()
+	require.NotNil(t, nc)
+	tcp, ok := (*nc).(*net.TCPConn)
+	require.True(t, ok, "plain ws:// dial should capture a *net.TCPConn")
+	require.NoError(t, tcp.SetWriteBuffer(1))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !ws.closed.Load() {
+			// Pace the flood: each ping's goroutine waits out its pong until the timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+			_ = ws.PingPongContext(ctx)
+			cancel()
+		}
+	}()
+	require.Eventually(t, func() bool { return ws.closed.Load() },
+		10*time.Second, time.Millisecond, "no ping write ever stalled and tore down")
+	ws.Close()
+	<-done
+	assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+		"no close echo arrived; the ping write's timeout killed the connection")
+}
+
+// TestCloseEchoNotFabricatedMidPong pins the close-echo contract for coder's internal pong
+// replies, which it writes from inside the read pump's Read under its own 5s timeout. The peer
+// floods pings and never reads, so a pong write eventually blocks mid-frame and that timeout
+// kills the connection. Reads are unbounded, so the read bound cannot be what fires. The peer
+// never echoes a close, so any status but -1 is fabricated.
+func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
+			return
+		}
+		ping := append([]byte{0x89, 125}, make([]byte, 125)...)
+		// Blocks once the client stops reading; ends when the client's kill resets the conn.
+		for {
+			if _, err := conn.Write(ping); err != nil {
+				return
+			}
+		}
+	}()
+
+	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+	ws := New(WithCloseGrace(200*time.Millisecond), WithUnboundedReads())
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	require.Eventually(t, func() bool { return ws.closed.Load() },
+		15*time.Second, 5*time.Millisecond, "no pong write ever stalled and tore down")
+	ws.Close()
+	assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+		"no close echo arrived; a pong write's timeout killed the connection")
+}
+
 // TestReceivedCloseStatus dials the shared echo server, initiates a client close with code
 // 1000 while a reader drains, and asserts the peer's echoed close status is captured. The
 // drained read error carrying the status loses its delivery race with teardown (settling the
