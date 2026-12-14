@@ -221,6 +221,38 @@ file_rejects_existing() {
 	grep -Eq "response file|file exists" "$ERRF"
 }
 
+# --- payload fidelity predicates ---------------------------------------------
+# FID carries a 20-digit integer (beyond float64 precision) and HTML-ish text; any
+# decode/re-encode on the way to stdout or --file mangles one or both. The mock's
+# /jsonrpc "fidelity" method replies with the same result. Asserted with fixed-string
+# grep on the raw bytes, never via jq (which decodes numbers to float64).
+FID='{"big":12345678901234567890,"h":"<b>&</b>"}'
+fid_intact() { grep -qF '12345678901234567890' "$1" && grep -qF '<b>&</b>' "$1"; }
+fid_text() { "$B" -q -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null && fid_intact "$OUTF"; }
+fid_json() {
+	"$B" -o json -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"payload\":$FID" "$OUTF"
+}
+fid_stream_json() {
+	"$B" stream -c 1 -o json -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"payload\":$FID" "$OUTF"
+}
+fid_file() {
+	local dir out; dir=$(mktemp -d); trap "rm -rf '$dir'" RETURN
+	out="$dir/rec.jsonl"
+	"$B" -q -t "$FID" --file "$out" "$WS_URL/echo" >/dev/null 2>&1 || return 1
+	[[ "$(cat "$out")" == "$FID" ]]
+}
+fid_rpc_raw() {
+	"$B" -o raw --rpc-method fidelity "$WS_URL/jsonrpc" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"result\":$FID" "$OUTF"
+}
+fid_check_detail() {
+	# encoding/json escapes '>' by default; the check report must not.
+	"$B" check -o json "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF '"ping -> pong"' "$OUTF"
+}
+
 # --- ping-mode predicates ----------------------------------------------------
 ping_json_shape() {
 	# Exactly one ping_reply per ping, and ping_summary is the final record.
@@ -460,7 +492,7 @@ reject "measure + --send-delay"       "not defined" -- "$B" --send-delay 1s -t h
 # ===========================================================================
 section "EFFECT: output contracts produce the right bytes"
 outeq    "-o raw echo is verbatim"       "hi"               -- "$B" -o raw -t hi "$WS_URL/echo"
-outhas   "-o raw rpc is decoded JSON"    '"result":"ok"'    -- "$B" -o raw --rpc-method m "$WS_URL/jsonrpc"
+outhas   "-o raw rpc is compact JSON"    '"result":"ok"'    -- "$B" -o raw --rpc-method m "$WS_URL/jsonrpc"
 outhas   "-q emits the response"         "hi"               -- "$B" -q -t hi "$WS_URL/echo"
 outlacks "-q suppresses timing block"    "Total time"       -- "$B" -q -t hi "$WS_URL/echo"
 outhas   "default shows timing block"    "Total time"       -- "$B" -t hi "$WS_URL/echo"
@@ -495,6 +527,14 @@ if [[ $HAVE_JQ -eq 1 ]]; then
 else
 	S "-o json structural checks" "jq not installed"
 fi
+
+section "EFFECT: JSON payloads survive verbatim (big int, <&>)"
+pred "measure -q text keeps payload"      fid_text
+pred "measure -o json payload is verbatim" fid_json
+pred "stream -o json payload is verbatim"  fid_stream_json
+pred "--file capture is verbatim"          fid_file
+pred "-o raw --rpc-method keeps payload"   fid_rpc_raw
+pred "check -o json detail is unescaped"   fid_check_detail
 
 # ===========================================================================
 section "EFFECT: ping output"

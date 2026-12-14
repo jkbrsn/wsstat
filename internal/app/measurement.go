@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -42,24 +44,34 @@ func (c *Client) measureText(
 	}, nil
 }
 
-// measureJSON runs the JSON-RPC latency measurement flow.
+// measureJSON runs the JSON-RPC latency measurement flow. Responses are kept as text rather
+// than decoded, so large numbers and key order survive; the first is compacted to one line,
+// which is what -o raw emits for --rpc-method.
 func (c *Client) measureJSON(
 	ctx context.Context,
 	target *url.URL,
 	header http.Header,
 ) (*MeasurementResult, error) {
-	req := buildRPCRequest(c.rpcMethod, c.rpcVersion)
-	msgs := slices.Repeat([]any{req}, c.count)
+	req, err := json.Marshal(buildRPCRequest(c.rpcMethod, c.rpcVersion))
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	msgs := slices.Repeat([]string{string(req)}, c.count)
 
 	opts := append(c.wsstatOptions(), wsstat.WithHeaders(header))
-	result, responses, err := wsstat.MeasureJSON(ctx, target, msgs, opts...)
+	result, responses, err := wsstat.MeasureText(ctx, target, msgs, opts...)
 	if err != nil {
 		return nil, handleConnectionError(err, target.String())
 	}
-
 	var response any
-	if len(responses) > 0 {
-		response = responses[0]
+	for i, r := range responses {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, []byte(r)); err != nil {
+			return nil, fmt.Errorf("invalid JSON-RPC response: %w", err)
+		}
+		if i == 0 {
+			response = buf.String()
+		}
 	}
 
 	return &MeasurementResult{
