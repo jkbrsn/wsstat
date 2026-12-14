@@ -17,7 +17,7 @@ discriminated by `type`.
 | `response`             | `measure` with a payload            | decoded response body |
 | `subscription_summary` | `stream` (periodic + final)         | per-subscription counts and timing |
 | `subscription_message` | `stream`, one per inbound frame     | streamed live |
-| `subscription_error`   | `stream`, one per per-frame error   | decode failure or the read error that ended the stream; not for a normal close |
+| `subscription_error`   | `stream`, one per per-frame error   | the read error that ended the stream; not for a normal close |
 | `ping_reply`           | `ping`, one per ping                | `rtt_ms` on a pong; `lost` + `error` on a miss |
 | `ping_summary`         | `ping`, final record                | sent/received/loss and RTT aggregates |
 | `check_report`         | `check`, one per run                | ordered check catalog + per-status counts |
@@ -49,9 +49,12 @@ Additions within `1.0`:
 - `subscriptions[].dropped` on `subscription_summary`: frames discarded on a full delivery
   buffer.
 
-When a stream ends on an abrupt close, the failure appears three times: as a
-`subscription_error` record, in the summary's `subscriptions[].error`, and in the final
-`error` record. Key on the final `error` record for the run outcome.
+When a stream ends on an abrupt close, the failure is recorded in the summary's
+`subscriptions[].error`. If `-c N` was not reached, it also appears in a final `error`
+record and the run exits 1; once `N` frames have arrived, the run exits 0 with no final
+`error` record. The `subscription_error` record is best effort: it is omitted when the
+delivery buffer is full. Key on the final `error` record (or the exit code) for the run
+outcome.
 
 ### Timing precision
 

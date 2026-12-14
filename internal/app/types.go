@@ -204,9 +204,8 @@ type subscriptionMessageJSON struct {
 	Payload     any    `json:"payload,omitempty"`
 }
 
-// subscriptionErrorJSON is the NDJSON record for a per-frame subscription error in stream mode,
-// such as a frame that failed to decode or the read error that ended the subscription (other
-// than a normal or going-away close).
+// subscriptionErrorJSON is the NDJSON record for a subscription error in stream mode: the read
+// error that ended the subscription (other than a normal or going-away close).
 type subscriptionErrorJSON struct {
 	Schema    string `json:"schema_version"`
 	Type      string `json:"type"` // "subscription_error"

@@ -16,7 +16,20 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
-//	client.PrintTimingResults(targetURL, result)
+//	if err := client.PrintTimingResults(targetURL, result); err != nil {
+//	    log.Fatal(err)
+//	}
+//
+// Stream subscription events until the count is met or ctx ends:
+//
+//	client := app.NewClient(
+//	    app.WithMode(app.ModeStream),
+//	    app.WithCount(10),
+//	    app.WithTextMessages([]string{"subscribe"}),
+//	)
+//	if err := client.StreamSubscription(ctx, targetURL); err != nil {
+//	    log.Fatal(err)
+//	}
 package app
 
 import (
