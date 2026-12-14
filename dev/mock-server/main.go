@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,6 +37,19 @@ const largeResponseBytes = 1 << 20 // 1 MiB
 const slowDelay = 3 * time.Second
 
 type behavior func(*http.Request, *websocket.Conn)
+
+// closeStatuses maps a connection's ?tag to the close status its client
+// disconnected with, so a harness can assert how a run ended the connection.
+var closeStatuses sync.Map
+
+// recordClose stores the close status carried by a read error under the
+// request's ?tag: 1000 for a normal closing handshake, -1 for a connection
+// dropped without a Close frame. Untagged connections are not recorded.
+func recordClose(r *http.Request, err error) {
+	if tag := r.URL.Query().Get("tag"); tag != "" {
+		closeStatuses.Store(tag, int(websocket.CloseStatus(err)))
+	}
+}
 
 func main() {
 	cert, caPEM, err := selfSignedCert()
@@ -52,6 +67,16 @@ func main() {
 	mux.HandleFunc("/headers", handle(headersBehavior))
 	mux.HandleFunc("/close-abrupt", handle(closeAbruptBehavior))
 	mux.HandleFunc("/push", handle(pushBehavior))
+	// /close-status?tag=T reports the close status recorded for the tagged
+	// /echo or /stream connection, or 404 until that connection has ended.
+	mux.HandleFunc("/close-status", func(w http.ResponseWriter, r *http.Request) {
+		code, ok := closeStatuses.Load(r.URL.Query().Get("tag"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintln(w, code)
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	// /ca.pem publishes the server's self-signed cert so a verifying client can
 	// trust it via SSL_CERT_FILE without -insecure. Public material, safe to serve.
@@ -154,12 +179,13 @@ type rpcRequest struct {
 
 // echoBehavior echoes every frame back unchanged, preserving the message type.
 // Serves --text, --count bursts, default ping/pong, --resolve, -o/--body/--clip, and verbosity.
-func echoBehavior(_ *http.Request, conn *websocket.Conn) {
+func echoBehavior(r *http.Request, conn *websocket.Conn) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx := context.Background()
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
+			recordClose(r, err)
 			return
 		}
 		if err := conn.Write(ctx, typ, data); err != nil {
@@ -168,8 +194,14 @@ func echoBehavior(_ *http.Request, conn *websocket.Conn) {
 	}
 }
 
+// fidelityResult is the result for the "fidelity" method: a 20-digit integer
+// (beyond float64 precision) and HTML-ish text, both of which a client must
+// reproduce verbatim.
+const fidelityResult = `{"big":12345678901234567890,"h":"<b>&</b>"}`
+
 // jsonrpcBehavior replies with a JSON-RPC result echoing the request id, or a
-// -32700 parse error on malformed input. Serves -rpc-method.
+// -32700 parse error on malformed input. The "fidelity" method replies with
+// fidelityResult. Serves -rpc-method.
 func jsonrpcBehavior(_ *http.Request, conn *websocket.Conn) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx := context.Background()
@@ -180,9 +212,13 @@ func jsonrpcBehavior(_ *http.Request, conn *websocket.Conn) {
 		}
 		var req rpcRequest
 		var out []byte
-		if err := json.Unmarshal(data, &req); err != nil {
+		switch err := json.Unmarshal(data, &req); {
+		case err != nil:
 			out = []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`)
-		} else {
+		case req.Method == "fidelity":
+			out = fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":%s}`,
+				rawOrNull(req.ID), fidelityResult)
+		default:
 			out, _ = json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      rawOrNull(req.ID),
@@ -297,14 +333,17 @@ func pushBehavior(r *http.Request, conn *websocket.Conn) {
 // ?rate sets notifications per second (default 1). Serves the stream
 // subcommand, --once, --summary-interval, and --buffer.
 func streamBehavior(r *http.Request, conn *websocket.Conn) {
-	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx, cancel := context.WithCancel(context.Background())
+	// Deferred first so it runs after the close handshake: canceling ctx earlier aborts
+	// the reader goroutine's Read, which tears the connection down without a close frame.
 	defer cancel()
+	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	// Realistic subscription model: stream only starts after the client's first
 	// frame. wsstat sends nothing for a bare `stream` (empty payload), so the
 	// smoke cases always pass an initial -t payload.
 	if _, _, err := conn.Read(ctx); err != nil {
+		recordClose(r, err)
 		return
 	}
 
@@ -315,6 +354,7 @@ func streamBehavior(r *http.Request, conn *websocket.Conn) {
 	go func() {
 		for {
 			if _, _, err := conn.Read(ctx); err != nil {
+				recordClose(r, err)
 				cancel()
 				return
 			}

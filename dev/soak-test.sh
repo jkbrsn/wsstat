@@ -119,6 +119,12 @@ recv_limit_skips_sends() {
 	[[ $(grep -c '"type":"subscription_message"' "$OUTF") -eq 1 ]] &&
 		! grep -q '"method":"unsubscribe"' "$OUTF"
 }
+stream_server_close_clean() {
+	# A server-initiated normal close ends the stream cleanly: exit 0, and the
+	# summary shows the close instead of an Error line.
+	"$B" stream -t s "$WS_URL/stream?rate=20&count=2" >"$OUTF" 2>/dev/null || return 1
+	! grep -q "Error:" "$OUTF" && grep -q "Closed: 1000 (normal)" "$OUTF"
+}
 send_delay_staggers() {
 	# --send-delay's only failure mode is being ignored (an undelayed conversation
 	# still arrives in order): two sends 600ms apart put a floor on the wall clock.
@@ -215,6 +221,38 @@ file_rejects_existing() {
 	grep -Eq "response file|file exists" "$ERRF"
 }
 
+# --- payload fidelity predicates ---------------------------------------------
+# FID carries a 20-digit integer (beyond float64 precision) and HTML-ish text; any
+# decode/re-encode on the way to stdout or --file mangles one or both. The mock's
+# /jsonrpc "fidelity" method replies with the same result. Asserted with fixed-string
+# grep on the raw bytes, never via jq (which decodes numbers to float64).
+FID='{"big":12345678901234567890,"h":"<b>&</b>"}'
+fid_intact() { grep -qF '12345678901234567890' "$1" && grep -qF '<b>&</b>' "$1"; }
+fid_text() { "$B" -q -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null && fid_intact "$OUTF"; }
+fid_json() {
+	"$B" -o json -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"payload\":$FID" "$OUTF"
+}
+fid_stream_json() {
+	"$B" stream -c 1 -o json -t "$FID" "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"payload\":$FID" "$OUTF"
+}
+fid_file() {
+	local dir out; dir=$(mktemp -d); trap "rm -rf '$dir'" RETURN
+	out="$dir/rec.jsonl"
+	"$B" -q -t "$FID" --file "$out" "$WS_URL/echo" >/dev/null 2>&1 || return 1
+	[[ "$(cat "$out")" == "$FID" ]]
+}
+fid_rpc_raw() {
+	"$B" -o raw --rpc-method fidelity "$WS_URL/jsonrpc" >"$OUTF" 2>/dev/null || return 1
+	grep -qF "\"result\":$FID" "$OUTF"
+}
+fid_check_detail() {
+	# encoding/json escapes '>' by default; the check report must not.
+	"$B" check -o json "$WS_URL/echo" >"$OUTF" 2>/dev/null || return 1
+	grep -qF '"ping -> pong"' "$OUTF"
+}
+
 # --- ping-mode predicates ----------------------------------------------------
 ping_json_shape() {
 	# Exactly one ping_reply per ping, and ping_summary is the final record.
@@ -243,6 +281,32 @@ ping_total_loss() {
 	timeout 10 "$B" ping -c 1 -i 100ms --timeout 500ms --close-timeout 300ms \
 		"$WS_URL/push?rate=20" >"$OUTF" 2>/dev/null && return 1
 	grep -q "1 sent, 0 received, 100.0% loss" "$OUTF"
+}
+
+# --- close-handshake predicates ---------------------------------------------
+# closes_normally NAME CMD... runs CMD, which must exit 0 having ended its own
+# connection, then asks the mock how the connection tagged NAME (via ?tag=) ended:
+# 1000 means the closing handshake ran, -1 that the socket was dropped without a
+# Close frame. The tag carries the PID so a reused mock never answers from an
+# earlier run. The mock records just after echoing, so it gets a few tries.
+closes_normally() {
+	local tag="$1" http code; shift
+	http="${WS_URL/#ws:\/\//http://}"
+	"$@" >/dev/null 2>&1 || return 1
+	for _ in 1 2 3 4 5; do
+		code=$(curl -fsS "$http/close-status?tag=$tag" 2>/dev/null) && break
+		sleep 0.1
+	done
+	[[ "$code" == 1000 ]]
+}
+# interrupt_closes NAME URL ARGS... sends SIGINT to `wsstat ARGS URL` after 1s.
+# timeout(1) delivers it straight to the binary, as Ctrl-C would; a backgrounded
+# job in a non-interactive shell would start with SIGINT ignored.
+# --preserve-status passes on wsstat's own exit code instead of timeout's 124.
+interrupt_closes() {
+	local tag="soak-$$-$1" url="$2" sep="?"; shift 2
+	[[ "$url" == *\?* ]] && sep="&"
+	closes_normally "$tag" timeout --preserve-status -s INT 1 "$B" "$@" "$url${sep}tag=$tag"
 }
 
 # --- check-mode predicates ---------------------------------------------------
@@ -454,7 +518,7 @@ reject "measure + --send-delay"       "not defined" -- "$B" --send-delay 1s -t h
 # ===========================================================================
 section "EFFECT: output contracts produce the right bytes"
 outeq    "-o raw echo is verbatim"       "hi"               -- "$B" -o raw -t hi "$WS_URL/echo"
-outhas   "-o raw rpc is decoded JSON"    '"result":"ok"'    -- "$B" -o raw --rpc-method m "$WS_URL/jsonrpc"
+outhas   "-o raw rpc is compact JSON"    '"result":"ok"'    -- "$B" -o raw --rpc-method m "$WS_URL/jsonrpc"
 outhas   "-q emits the response"         "hi"               -- "$B" -q -t hi "$WS_URL/echo"
 outlacks "-q suppresses timing block"    "Total time"       -- "$B" -q -t hi "$WS_URL/echo"
 outhas   "default shows timing block"    "Total time"       -- "$B" -t hi "$WS_URL/echo"
@@ -479,6 +543,8 @@ pred "stream repeated -t conversation is ordered" multi_send_ordered
 pred "stream -c 1 skips the remaining sends" recv_limit_skips_sends
 # --send-delay observably staggers the sends rather than being dropped.
 pred "stream --send-delay staggers sends" send_delay_staggers
+# A server normal close prints a Closed line in the summary, not an Error line.
+pred "stream server close is not an error" stream_server_close_clean
 
 section "EFFECT: -o json is valid, schema-stable JSON"
 if [[ $HAVE_JQ -eq 1 ]]; then
@@ -487,6 +553,14 @@ if [[ $HAVE_JQ -eq 1 ]]; then
 else
 	S "-o json structural checks" "jq not installed"
 fi
+
+section "EFFECT: JSON payloads survive verbatim (big int, <&>)"
+pred "measure -q text keeps payload"      fid_text
+pred "measure -o json payload is verbatim" fid_json
+pred "stream -o json payload is verbatim"  fid_stream_json
+pred "--file capture is verbatim"          fid_file
+pred "-o raw --rpc-method keeps payload"   fid_rpc_raw
+pred "check -o json detail is unescaped"   fid_check_detail
 
 # ===========================================================================
 section "EFFECT: ping output"
@@ -502,6 +576,17 @@ if [[ $HAVE_JQ -eq 1 ]]; then
 	pred "ping -o json shape (replies + final summary)" ping_json_shape
 else
 	S "ping -o json shape" "jq not installed"
+fi
+
+# ===========================================================================
+section "EFFECT: interrupts end the connection with a close frame"
+if [[ $HAVE_CURL -eq 1 ]]; then
+	pred "stream Ctrl-C closes with 1000" interrupt_closes stream-int "$WS_URL/stream?rate=10" stream -t s
+	pred "ping Ctrl-C closes with 1000"   interrupt_closes ping-int "$WS_URL/echo" ping -i 100ms
+	pred "ping -w closes with 1000" closes_normally "soak-$$-ping-w" \
+		timeout 5 "$B" ping -w 500ms -i 100ms "$WS_URL/echo?tag=soak-$$-ping-w"
+else
+	S "interrupt close-frame checks" "curl not installed"
 fi
 
 # ===========================================================================

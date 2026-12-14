@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -238,6 +239,90 @@ func TestRunStreamExitCodes(t *testing.T) {
 			assert.Equal(t, tc.code, code)
 			if tc.check != nil {
 				tc.check(t, out)
+			}
+		})
+	}
+}
+
+// replyServer starts a WebSocket server that answers every frame with reply. Torn down via
+// t.Cleanup.
+func replyServer(t *testing.T, reply string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(reply)); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// TestRunPayloadFidelity checks that JSON payloads reach every output as the server sent
+// them: a 20-digit integer (beyond float64 precision) keeps its digits, "<", ">" and "&"
+// are not HTML-escaped, and keys keep their order.
+func TestRunPayloadFidelity(t *testing.T) {
+	const body = `{"big":12345678901234567890,"h":"<b>&</b>","a":1}`
+	const pretty = "{\n  \"big\": 12345678901234567890,\n  \"h\": \"<b>&</b>\",\n  \"a\": 1\n}\n"
+	const rpc = `{"jsonrpc":"2.0","id":"1","result":` + body + `}`
+	echo := checkEchoServer(t, nil)
+	rpcURL := replyServer(t, rpc)
+
+	cases := []struct {
+		name string
+		run  func([]string) error
+		args []string
+		want string // exact stdout, or a substring of it when sub is set
+		file string // exact --file capture, when set
+		sub  bool
+	}{
+		{"measure text", runMeasure, []string{"-q", "-t", body, echo}, pretty, "", false},
+		{"measure json", runMeasure, []string{"-o", "json", "-t", body, echo},
+			`"payload":` + body + "}", "", true},
+		{"measure file", runMeasure, []string{"-q", "-t", body, echo}, pretty, body + "\n", false},
+		{"stream text", runStream, []string{"-c", "1", "-q", "-t", body, echo}, pretty, "", false},
+		{"stream json", runStream, []string{"-c", "1", "-o", "json", "-t", body, echo},
+			`"payload":` + body + "}", "", true},
+		{"stream file", runStream, []string{"-c", "1", "-q", "-t", body, echo}, pretty,
+			body + "\n", false},
+		{"text json-rpc reply json", runMeasure, []string{"-o", "json", "-t", "x", rpcURL},
+			`"result":` + body + "}}", "", true},
+		{"text json-rpc reply file", runMeasure, []string{"-q", "-t", "x", rpcURL},
+			`"result": {`, `{"id":"1","jsonrpc":"2.0","result":` + body + "}\n", true},
+		{"rpc json", runMeasure, []string{"-o", "json", "--rpc-method", "m", rpcURL},
+			`"payload":` + rpc + "}", "", true},
+		{"rpc raw", runMeasure, []string{"-o", "raw", "--rpc-method", "m", rpcURL}, rpc, "", false},
+		{"rpc file", runMeasure, []string{"-q", "--rpc-method", "m", rpcURL},
+			"\"big\": 12345678901234567890", rpc + "\n", true},
+		{"check json detail", runCheck, []string{"-o", "json", echo}, `"ping -> pong"`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := tc.args
+			path := filepath.Join(t.TempDir(), "rec.jsonl")
+			if tc.file != "" {
+				args = append([]string{"--file", path}, args...)
+			}
+			code, out, err := runCaptured(t, tc.run, args)
+			require.Equal(t, 0, code, "run error: %v", err)
+			if tc.sub {
+				assert.Contains(t, out, tc.want)
+			} else {
+				assert.Equal(t, tc.want, out)
+			}
+			if tc.file != "" {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, tc.file, string(got))
 			}
 		})
 	}

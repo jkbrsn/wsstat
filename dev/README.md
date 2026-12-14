@@ -41,7 +41,7 @@ tested in isolation.
 | Path | Behavior |
 |---|---|
 | `/echo` | Echoes each frame back unchanged. Serves `-t`, `-c`, `-o`/`--body`/`--clip`, `--resolve`, verbosity. |
-| `/jsonrpc` | Replies with a JSON-RPC result (or `-32700` on parse error). Serves `--rpc-method`. |
+| `/jsonrpc` | Replies with a JSON-RPC result (or `-32700` on parse error). Method `fidelity` returns `{"big":12345678901234567890,"h":"<b>&</b>"}` to check payloads survive verbatim. Serves `--rpc-method`. |
 | `/stream` | Waits for an initial frame, then pumps JSON notifications. `?rate=N` msgs/sec, `?count=N` cap. Serves the `stream` subcommand, `--once`, `--summary-interval`, `-b`. |
 | `/subscriptions` | Stateful, Hyperliquid-style subscription manager with per-connection state: `subscribe` gets a `subscriptionResponse`, a duplicate `subscribe` gets `Already subscribed`, `unsubscribe` gets a `subscriptionResponse` (or `not subscribed`). Serves repeated `-t` / `--send-delay` multi-frame conversations. |
 | `/large` | Replies with a valid JSON-RPC frame whose result exceeds 32 KiB. |
@@ -49,6 +49,7 @@ tested in isolation.
 | `/headers` | Replies with the value of the `X-Smoke` request header. Serves `-H`/`-header`. |
 | `/close-abrupt` | Reads one frame, then drops the connection with no close frame. |
 | `/push` | Write-only / non-echoing peer: pumps JSON notifications, never reads. `?rate=N` msgs/sec. Exercises the close-handshake teardown bound (never echoes the client's Close). |
+| `/close-status?tag=T` | Plain HTTP: the close status the `/echo` or `/stream` connection opened with `?tag=T` ended on (`1000` for a closing handshake, `-1` for a socket dropped without a Close frame), or 404 until it has ended. Serves the interrupt close-frame checks. |
 | `/healthz` | HTTP 200 for the compose healthcheck. |
 | `/ca.pem` | The server's self-signed cert (PEM). Trust it via `SSL_CERT_FILE` to verify `wss://` without `-insecure`. |
 

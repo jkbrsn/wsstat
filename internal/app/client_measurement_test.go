@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -127,10 +128,7 @@ func TestMeasureJSON(t *testing.T) {
 		assert.NotNil(t, result.Result)
 		assert.Equal(t, 1, result.Result.MessageCount)
 
-		responseMap, ok := result.Response.(map[string]any)
-		require.True(t, ok)
-		assert.Equal(t, "2.0", responseMap["jsonrpc"])
-		assert.Equal(t, "success", responseMap["result"])
+		assert.Equal(t, `{"id":"1","jsonrpc":"2.0","result":"success"}`, result.Response)
 	})
 
 	t.Run("multiple JSON-RPC messages", func(t *testing.T) {
@@ -204,7 +202,7 @@ func TestProcessTextResponse(t *testing.T) {
 		require.NoError(t, err)
 		asMap, ok := result.(map[string]any)
 		assert.True(t, ok, "expected JSON-RPC response to decode into a map, got %T", result)
-		assert.Equal(t, "ok", asMap["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), asMap["result"])
 	})
 
 	t.Run("respects raw format", func(t *testing.T) {
@@ -220,7 +218,7 @@ func TestProcessTextResponse(t *testing.T) {
 		require.NoError(t, err)
 		asMap, ok := result.(map[string]any)
 		assert.True(t, ok, "expected JSON-RPC response to decode into a map, got %T", result)
-		assert.Equal(t, "ok", asMap["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), asMap["result"])
 	})
 }
 
@@ -230,7 +228,7 @@ func TestDecodeAsJSONRPC(t *testing.T) {
 		result, err := decodeAsJSONRPC(input, "2.0")
 		require.NoError(t, err)
 		assert.Equal(t, "2.0", result["jsonrpc"])
-		assert.Equal(t, "ok", result["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), result["result"])
 	})
 
 	t.Run("plain JSON without jsonrpc field", func(t *testing.T) {
