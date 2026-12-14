@@ -340,6 +340,30 @@ func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
 		"no close echo arrived; a pong write's timeout killed the connection")
 }
 
+// TestWriteMessageFragmentedTimeoutIsCause pins that a fragmented write cut off by its own
+// timeout is reported as the cause that ended the connection, as the write pump's timeout
+// is, rather than the read pump's net.ErrClosed fallout from the conn the timeout killed.
+func TestWriteMessageFragmentedTimeoutIsCause(t *testing.T) {
+	target, _ := stallingPeer(t, 64<<10, nil)
+	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+
+	err = ws.WriteMessageFragmented(BinaryMessage, [][]byte{make([]byte, 64<<20)})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case <-sub.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription did not end after the write timed out")
+	}
+	ws.Close()
+
+	subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
+	require.ErrorIs(t, subErr, context.DeadlineExceeded)
+	assert.ErrorContains(t, subErr, "fragment")
+}
+
 // TestReceivedCloseStatus dials the shared echo server, initiates a client close with code
 // 1000 while a reader drains, and asserts the peer's echoed close status is captured. The
 // drained read error carrying the status loses its delivery race with teardown (settling the

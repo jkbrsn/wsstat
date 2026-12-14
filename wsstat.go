@@ -872,9 +872,22 @@ func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) er
 	defer ws.writeMu.Unlock()
 	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
 	defer cancel()
-	defer ws.noteWriteEnd(writeCtx)
+	err := writeFragments(writeCtx, conn, messageType, fragments)
+	ws.noteWriteEnd(writeCtx)
+	// As in the write pump: the write's own timeout is the cause that ends the connection,
+	// recorded under writeMu before the read pump's net.ErrClosed fallout can be; a
+	// net.ErrClosed here is itself fallout from something else closing the conn.
+	if err != nil && !errors.Is(err, net.ErrClosed) && ws.recordPumpErr(err) {
+		ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
+	}
+	return err
+}
 
-	w, err := conn.Writer(writeCtx, toCoderType(messageType))
+// writeFragments writes fragments as one message on conn under ctx.
+func writeFragments(
+	ctx context.Context, conn *websocket.Conn, messageType int, fragments [][]byte,
+) error {
+	w, err := conn.Writer(ctx, toCoderType(messageType))
 	if err != nil {
 		return fmt.Errorf("open fragmented writer: %w", err)
 	}
