@@ -15,6 +15,10 @@ const (
 	subscriptionIDPrefix = "subscription-"
 )
 
+// errSubscribeDeadline is the cancel cause of a subscription whose Subscribe ctx hit its
+// deadline. It is private so a cause inherited from the dial ctx cannot be mistaken for it.
+var errSubscribeDeadline = fmt.Errorf("wsstat: subscribe context: %w", context.DeadlineExceeded)
+
 // Subscription captures a long-lived stream registered through Subscribe.
 // Counters are updated atomically by the WSStat instance.
 type Subscription struct {
@@ -222,13 +226,19 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		return nil, err
 	}
 
-	// Ensure caller-provided context cancels the subscription if terminated early, carrying
-	// its error as the cause so a deadline is reported. The stop func is installed under mu so
+	// Ensure caller-provided context cancels the subscription if terminated early, marking a
+	// deadline in the cause so it is reported. The stop func is installed under mu so
 	// finalize either sees it or has already run, in which case there is nothing left to watch.
 	if ctx != nil {
 		state.mu.Lock()
 		if !state.closed {
-			state.stopWatch = context.AfterFunc(ctx, func() { cancel(ctx.Err()) })
+			state.stopWatch = context.AfterFunc(ctx, func() {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					cancel(errSubscribeDeadline)
+					return
+				}
+				cancel(nil)
+			})
 		}
 		state.mu.Unlock()
 	}
@@ -480,7 +490,7 @@ func (ws *WSStat) watchSubscription(state *subscriptionState) {
 // Subscribe context.
 func ctxEndErr(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
-		errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		errors.Is(context.Cause(ctx), errSubscribeDeadline) {
 		return context.DeadlineExceeded
 	}
 	return nil

@@ -1057,6 +1057,26 @@ func TestSubscriptionContextEndError(t *testing.T) {
 	}
 }
 
+// TestSubscriptionDialCancelCauseReportsNilError pins that a cancel of the dial ctx reports nil
+// even when its cause is context.DeadlineExceeded: only a deadline (of the dial or Subscribe
+// ctx) reports one.
+func TestSubscriptionDialCancelCauseReportsNilError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+
+	cancel(context.DeadlineExceeded)
+	select {
+	case <-sub.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription did not end")
+	}
+	assert.NoError(t, ws.ExtractResult().Subscriptions[sub.ID].Error)
+}
+
 // TestSubscriptionInternalTeardownReportsError verifies that only a caller's Close masks the
 // subscription Error: when the connection tears itself down (the dial context's deadline, or
 // a write that times out against a peer that never reads), the pumps close the WSStat, and
