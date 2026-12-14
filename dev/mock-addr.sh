@@ -12,13 +12,18 @@ if [[ "$_addr" =~ :([0-9]+)$ ]]; then
 	_port="${BASH_REMATCH[1]}"
 	_addr="${_addr%:*}"
 fi
-# --resolve takes an IP literal, so a host name has to be looked up.
+# --resolve takes an IP literal, so a host name has to be looked up. A failed lookup
+# (getent is not on macOS) leaves the address empty, failing only the rows that use it.
 case "$_addr" in
 	localhost) _addr=127.0.0.1 ;;
 	\[*\]) _addr="${_addr:1:${#_addr}-2}" ;;
-	*[!0-9.]*) _addr="$(getent hosts "$_addr" | awk '{print $1; exit}')" ;;
+	*[!0-9.]*)
+		_host="$_addr"
+		_addr="$(getent ahostsv4 "$_host" | awk 'NR == 1 { print $1 }')" ||
+			echo "mock-addr.sh: cannot resolve '$_host' from WS_URL" >&2
+		;;
 esac
 
 # shellcheck disable=SC2034  # read by the sourcing script
 MOCK_URL="ws://mock:$_port" MOCK_RESOLVE="mock:$_port:$_addr"
-unset _addr _port
+unset _addr _host _port
