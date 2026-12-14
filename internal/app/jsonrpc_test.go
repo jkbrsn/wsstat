@@ -70,6 +70,8 @@ func TestDecodeJSONRPCResponse2(t *testing.T) {
 		{"both result and error", `{"jsonrpc":"2.0","result":"ok","error":{"code":1}}`},
 		{"neither result nor error", `{"jsonrpc":"2.0","id":"1"}`},
 		{"object id rejected", `{"jsonrpc":"2.0","id":{"x":1},"result":"ok"}`},
+		// RawMessage fields would carry the bytes into -o json unsanitized.
+		{"invalid UTF-8", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"a\xffb\"}"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

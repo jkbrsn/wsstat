@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 )
 
 const (
@@ -57,6 +58,11 @@ func versionAllowedOnDecode(v string, allowV1 bool) bool {
 // "error":null is treated as absent, and a "result":null alongside a real error is treated as
 // absent so a 1.0 error response decodes.
 func decodeJSONRPCResponse(data []byte, rpcVersion string) (map[string]any, error) {
+	// The fields below are kept as raw bytes, so invalid UTF-8 would reach -o json verbatim;
+	// reject it and let the caller fall back to the sanitized string path.
+	if !utf8.Valid(data) {
+		return nil, errors.New("invalid UTF-8")
+	}
 	allowV1 := rpcVersion == rpcVersion1
 	var raw struct {
 		JSONRPC string          `json:"jsonrpc"`
