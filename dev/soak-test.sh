@@ -245,6 +245,32 @@ ping_total_loss() {
 	grep -q "1 sent, 0 received, 100.0% loss" "$OUTF"
 }
 
+# --- close-handshake predicates ---------------------------------------------
+# closes_normally NAME CMD... runs CMD, which must exit 0 having ended its own
+# connection, then asks the mock how the connection tagged NAME (via ?tag=) ended:
+# 1000 means the closing handshake ran, -1 that the socket was dropped without a
+# Close frame. The tag carries the PID so a reused mock never answers from an
+# earlier run. The mock records just after echoing, so it gets a few tries.
+closes_normally() {
+	local tag="$1" http code; shift
+	http="${WS_URL/#ws:\/\//http://}"
+	"$@" >/dev/null 2>&1 || return 1
+	for _ in 1 2 3 4 5; do
+		code=$(curl -fsS "$http/close-status?tag=$tag" 2>/dev/null) && break
+		sleep 0.1
+	done
+	[[ "$code" == 1000 ]]
+}
+# interrupt_closes NAME URL ARGS... sends SIGINT to `wsstat ARGS URL` after 1s.
+# timeout(1) delivers it straight to the binary, as Ctrl-C would; a backgrounded
+# job in a non-interactive shell would start with SIGINT ignored.
+# --preserve-status passes on wsstat's own exit code instead of timeout's 124.
+interrupt_closes() {
+	local tag="soak-$$-$1" url="$2" sep="?"; shift 2
+	[[ "$url" == *\?* ]] && sep="&"
+	closes_normally "$tag" timeout --preserve-status -s INT 1 "$B" "$@" "$url${sep}tag=$tag"
+}
+
 # --- check-mode predicates ---------------------------------------------------
 check_fail_exit3() {
 	# The CI gate: a fail verdict is exit 3, distinct from the exit 1 of a runtime error.
@@ -502,6 +528,17 @@ if [[ $HAVE_JQ -eq 1 ]]; then
 	pred "ping -o json shape (replies + final summary)" ping_json_shape
 else
 	S "ping -o json shape" "jq not installed"
+fi
+
+# ===========================================================================
+section "EFFECT: interrupts end the connection with a close frame"
+if [[ $HAVE_CURL -eq 1 ]]; then
+	pred "stream Ctrl-C closes with 1000" interrupt_closes stream-int "$WS_URL/stream?rate=10" stream -t s
+	pred "ping Ctrl-C closes with 1000"   interrupt_closes ping-int "$WS_URL/echo" ping -i 100ms
+	pred "ping -w closes with 1000" closes_normally "soak-$$-ping-w" \
+		timeout 5 "$B" ping -w 500ms -i 100ms "$WS_URL/echo?tag=soak-$$-ping-w"
+else
+	S "interrupt close-frame checks" "curl not installed"
 fi
 
 # ===========================================================================

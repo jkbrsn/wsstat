@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,6 +37,19 @@ const largeResponseBytes = 1 << 20 // 1 MiB
 const slowDelay = 3 * time.Second
 
 type behavior func(*http.Request, *websocket.Conn)
+
+// closeStatuses maps a connection's ?tag to the close status its client
+// disconnected with, so a harness can assert how a run ended the connection.
+var closeStatuses sync.Map
+
+// recordClose stores the close status carried by a read error under the
+// request's ?tag: 1000 for a normal closing handshake, -1 for a connection
+// dropped without a Close frame. Untagged connections are not recorded.
+func recordClose(r *http.Request, err error) {
+	if tag := r.URL.Query().Get("tag"); tag != "" {
+		closeStatuses.Store(tag, int(websocket.CloseStatus(err)))
+	}
+}
 
 func main() {
 	cert, caPEM, err := selfSignedCert()
@@ -52,6 +67,16 @@ func main() {
 	mux.HandleFunc("/headers", handle(headersBehavior))
 	mux.HandleFunc("/close-abrupt", handle(closeAbruptBehavior))
 	mux.HandleFunc("/push", handle(pushBehavior))
+	// /close-status?tag=T reports the close status recorded for the tagged
+	// /echo or /stream connection, or 404 until that connection has ended.
+	mux.HandleFunc("/close-status", func(w http.ResponseWriter, r *http.Request) {
+		code, ok := closeStatuses.Load(r.URL.Query().Get("tag"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintln(w, code)
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	// /ca.pem publishes the server's self-signed cert so a verifying client can
 	// trust it via SSL_CERT_FILE without -insecure. Public material, safe to serve.
@@ -154,12 +179,13 @@ type rpcRequest struct {
 
 // echoBehavior echoes every frame back unchanged, preserving the message type.
 // Serves --text, --count bursts, default ping/pong, --resolve, -o/--body/--clip, and verbosity.
-func echoBehavior(_ *http.Request, conn *websocket.Conn) {
+func echoBehavior(r *http.Request, conn *websocket.Conn) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx := context.Background()
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
+			recordClose(r, err)
 			return
 		}
 		if err := conn.Write(ctx, typ, data); err != nil {
@@ -305,6 +331,7 @@ func streamBehavior(r *http.Request, conn *websocket.Conn) {
 	// frame. wsstat sends nothing for a bare `stream` (empty payload), so the
 	// smoke cases always pass an initial -t payload.
 	if _, _, err := conn.Read(ctx); err != nil {
+		recordClose(r, err)
 		return
 	}
 
@@ -315,6 +342,7 @@ func streamBehavior(r *http.Request, conn *websocket.Conn) {
 	go func() {
 		for {
 			if _, _, err := conn.Read(ctx); err != nil {
+				recordClose(r, err)
 				cancel()
 				return
 			}

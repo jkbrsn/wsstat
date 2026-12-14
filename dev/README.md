@@ -49,6 +49,7 @@ tested in isolation.
 | `/headers` | Replies with the value of the `X-Smoke` request header. Serves `-H`/`-header`. |
 | `/close-abrupt` | Reads one frame, then drops the connection with no close frame. |
 | `/push` | Write-only / non-echoing peer: pumps JSON notifications, never reads. `?rate=N` msgs/sec. Exercises the close-handshake teardown bound (never echoes the client's Close). |
+| `/close-status?tag=T` | Plain HTTP: the close status the `/echo` or `/stream` connection opened with `?tag=T` ended on (`1000` for a closing handshake, `-1` for a socket dropped without a Close frame), or 404 until it has ended. Serves the interrupt close-frame checks. |
 | `/healthz` | HTTP 200 for the compose healthcheck. |
 | `/ca.pem` | The server's self-signed cert (PEM). Trust it via `SSL_CERT_FILE` to verify `wss://` without `-insecure`. |
 
