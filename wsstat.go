@@ -1017,10 +1017,11 @@ func CloseStatus(err error) int {
 // carrying it can lose the delivery race with teardown. It errs toward -1: once a write's or
 // ping's context has ended by the time it returned (even if the frame went out whole, or a
 // ping only timed out waiting for its pong), a control frame coder handles inside a read (such
-// as its pong reply) hit coder's own timeout, or a read failed before the close began, an echo
-// read only by the closing handshake is not reported. A kill that coder reports only as a
-// closed connection while a close is already in progress (its own control-frame timeout firing
-// just as the frame went out) cannot be told apart from the close and is not caught.
+// as its pong reply) hit coder's own timeout, or a read found the connection killed locally
+// before the close began, an echo read only by the closing handshake is not reported. A kill
+// that coder reports only as a closed connection while a close is already in progress (its own
+// control-frame timeout firing just as the frame went out) cannot be told apart from the close
+// and is not caught.
 func (ws *WSStat) ReceivedCloseStatus() int {
 	return int(ws.recvCloseStatus.Load())
 }
