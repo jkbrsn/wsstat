@@ -18,8 +18,12 @@ func (h *headerList) Set(value string) error {
 	if trimmed == "" {
 		return errors.New("header must not be empty")
 	}
-	if !strings.Contains(trimmed, ":") {
+	name, _, ok := strings.Cut(trimmed, ":")
+	if !ok {
 		return errors.New("header must be in 'Key: Value' format")
+	}
+	if strings.TrimSpace(name) == "" {
+		return errors.New("header name must not be empty")
 	}
 	*h = append(*h, trimmed)
 	return nil
@@ -88,7 +92,7 @@ func (r *resolveList) Set(value string) error {
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
-		return fmt.Errorf("invalid port: %w", err)
+		return fmt.Errorf("invalid port %q", portStr)
 	}
 	const maxPortNumber = 65535 // the maximum valid TCP/UDP port number
 	if port < 1 || port > maxPortNumber {
