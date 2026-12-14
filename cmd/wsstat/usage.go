@@ -233,7 +233,7 @@ func printPingUsage(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Ping:")
 	fmt.Fprintln(w, "  -c, --count <int>              number of pings to send [default: 0 = until interrupted]")
-	fmt.Fprintln(w, "  -i, --interval <duration>      delay between pings, e.g. 500ms, 2s [default: 1s; min 10ms]")
+	fmt.Fprintln(w, "  -i, --interval <duration>      delay between pings, e.g. 500ms, 2s [0 = default (1s); min 10ms]")
 	fmt.Fprintln(w, "  -w, --deadline <duration>      max total run time, e.g. 10s [default: 0 = none]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  Dials once and sends a ping frame every interval on that connection, printing a")

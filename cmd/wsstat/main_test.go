@@ -79,24 +79,22 @@ func TestMeasureStreamRejectPingFlags(t *testing.T) {
 
 	for _, flagArg := range []string{"-w", "--deadline"} {
 		_, _, err := buildMeasure([]string{flagArg, "10s", "wss://example.com"})
-		assert.ErrorIs(t, err, errUsageShown, "measure must reject %s", flagArg)
+		require.Error(t, err, "measure must reject %s", flagArg)
+		assert.Contains(t, err.Error(), "flag provided but not defined")
 		_, _, err = buildStream([]string{flagArg, "10s", "wss://example.com"})
-		assert.ErrorIs(t, err, errUsageShown, "stream must reject %s", flagArg)
+		require.Error(t, err, "stream must reject %s", flagArg)
+		assert.Contains(t, err.Error(), "flag provided but not defined")
 	}
 }
 
-// TestErrorClassification verifies the exit-code contract: flag-parse sentinels pass
-// through untouched, post-parse validation maps to exit 2, and runtime failures map to
+// TestErrorClassification verifies the exit-code contract: the help and version sentinels
+// pass through untouched, post-parse validation maps to exit 2, and runtime failures map to
 // exit 1 carrying the output contract for the JSON envelope.
 func TestErrorClassification(t *testing.T) {
 	t.Parallel()
 
 	t.Run("help passes through", func(t *testing.T) {
 		assert.ErrorIs(t, usageErr(flag.ErrHelp), flag.ErrHelp)
-	})
-
-	t.Run("usage-shown passes through", func(t *testing.T) {
-		assert.ErrorIs(t, usageErr(errUsageShown), errUsageShown)
 	})
 
 	t.Run("version-shown passes through", func(t *testing.T) {
@@ -240,7 +238,7 @@ func TestBuildPingUsageErrors(t *testing.T) {
 		{"body rejected", []string{"--body", "compact", "wss://example.com"}},
 		{"clip rejected", []string{"--clip", "wss://example.com"}},
 		{"raw output rejected", []string{"-o", "raw", "wss://example.com"}},
-		{"zero deadline rejected", []string{"-w", "0s", "wss://example.com"}},
+		{"negative deadline rejected", []string{"-w", "-1s", "wss://example.com"}},
 		{"interval below floor rejected", []string{"-i", "1ms", "wss://example.com"}},
 	}
 	for _, tc := range usageCases {

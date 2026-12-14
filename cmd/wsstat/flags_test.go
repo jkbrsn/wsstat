@@ -55,6 +55,22 @@ func TestHeaderList(t *testing.T) {
 		assert.Contains(t, err.Error(), "must be in 'Key: Value' format")
 	})
 
+	t.Run("Set rejects empty header name", func(t *testing.T) {
+		var h headerList
+		for _, v := range []string{":v", " : v", ":"} {
+			err := h.Set(v)
+			require.Error(t, err, "%q", v)
+			assert.Contains(t, err.Error(), "header name must not be empty")
+		}
+		assert.Empty(t, h)
+	})
+
+	t.Run("Set keeps extra colons in the value", func(t *testing.T) {
+		var h headerList
+		require.NoError(t, h.Set("X-Url: http://a:1"))
+		assert.Equal(t, "X-Url: http://a:1", h[0])
+	})
+
 	t.Run("Set accepts header with colon but no space", func(t *testing.T) {
 		var h headerList
 		err := h.Set("Key:Value")

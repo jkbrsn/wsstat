@@ -65,10 +65,6 @@ const (
 	exitInterrupted = 130 // second SIGINT/SIGTERM force-quit (128 + SIGINT)
 )
 
-// errUsageShown signals that a FlagSet already printed its own error and usage,
-// so main should exit without printing anything further.
-var errUsageShown = errors.New("usage shown")
-
 // errVersionShown signals that --version was handled on a subcommand; main
 // exits 0 with no further output.
 var errVersionShown = errors.New("version shown")
@@ -111,11 +107,10 @@ type cliError struct {
 func (e *cliError) Error() string { return e.err.Error() }
 func (e *cliError) Unwrap() error { return e.err }
 
-// usageErr classifies a build/validation failure as exit 2. The flag-parse sentinels
-// (already-printed usage, help) pass through unchanged for main's dispatch switch.
+// usageErr classifies a build/validation failure as exit 2. The help and version
+// sentinels pass through unchanged for main's dispatch switch.
 func usageErr(err error) error {
-	if errors.Is(err, flag.ErrHelp) || errors.Is(err, errUsageShown) ||
-		errors.Is(err, errVersionShown) {
+	if errors.Is(err, flag.ErrHelp) || errors.Is(err, errVersionShown) {
 		return err
 	}
 	return &cliError{code: exitUsage, err: err}
@@ -173,8 +168,6 @@ func main() {
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp), errors.Is(err, errVersionShown):
 		return
-	case errors.Is(err, errUsageShown):
-		os.Exit(exitUsage)
 	case errors.Is(err, errPingTotalLoss):
 		// The summary already reported the loss; exit non-zero without extra output.
 		os.Exit(exitRuntime)
@@ -280,10 +273,11 @@ func buildMeasure(args []string) (*app.Client, *url.URL, error) {
 	registerRemoved(fs)
 	count := fs.Int("c", 1, "number of interactions to perform (>= 1)")
 	fs.IntVar(count, "count", 1, "number of interactions to perform (>= 1)")
-	fs.Usage = func() {} // parseErr owns usage printing (stdout for -h, stderr otherwise)
+	fs.SetOutput(io.Discard) // parseErr owns help and error output
+	fs.Usage = func() {}
 
 	if err := fs.Parse(args); err != nil {
-		return nil, nil, parseErr(err, printMeasureUsage)
+		return nil, nil, parseErr(err, "measure", printMeasureUsage)
 	}
 	if err := showVersion(&cf); err != nil {
 		return nil, nil, err
@@ -323,10 +317,11 @@ func buildStream(args []string) (*app.Client, *url.URL, error) {
 	fs.IntVar(buffer, "buffer", 0, "delivery buffer size (messages)")
 	summary := fs.Duration("summary-interval", 0,
 		"print stat summaries every interval (e.g., 5s, 1m); 0 disables")
-	fs.Usage = func() {} // parseErr owns usage printing (stdout for -h, stderr otherwise)
+	fs.SetOutput(io.Discard) // parseErr owns help and error output
+	fs.Usage = func() {}
 
 	if err := fs.Parse(args); err != nil {
-		return nil, nil, parseErr(err, printStreamUsage)
+		return nil, nil, parseErr(err, "stream", printStreamUsage)
 	}
 	if err := showVersion(&cf); err != nil {
 		return nil, nil, err
@@ -385,10 +380,11 @@ func buildCheck(args []string) (*app.Client, *url.URL, error) {
 	registerDiagnosticFlags(fs, &cf)
 	registerUnsupported(fs, checkUnsupported)
 	registerRemoved(fs)
-	fs.Usage = func() {} // parseErr owns usage printing (stdout for -h, stderr otherwise)
+	fs.SetOutput(io.Discard) // parseErr owns help and error output
+	fs.Usage = func() {}
 
 	if err := fs.Parse(args); err != nil {
-		return nil, nil, parseErr(err, printCheckUsage)
+		return nil, nil, parseErr(err, "check", printCheckUsage)
 	}
 	if err := showVersion(&cf); err != nil {
 		return nil, nil, err
@@ -506,10 +502,11 @@ func buildPing(args []string) (pingConfig, error) {
 	fs.DurationVar(interval, "interval", time.Second, "delay between pings (e.g., 500ms, 2s)")
 	deadline := fs.Duration("w", 0, "max total run time (e.g., 10s); 0 = no deadline")
 	fs.DurationVar(deadline, "deadline", 0, "max total run time (e.g., 10s); 0 = no deadline")
-	fs.Usage = func() {} // parseErr owns usage printing (stdout for -h, stderr otherwise)
+	fs.SetOutput(io.Discard) // parseErr owns help and error output
+	fs.Usage = func() {}
 
 	if err := fs.Parse(args); err != nil {
-		return pingConfig{}, parseErr(err, printPingUsage)
+		return pingConfig{}, parseErr(err, "ping", printPingUsage)
 	}
 	if err := showVersion(&cf); err != nil {
 		return pingConfig{}, err
@@ -522,7 +519,6 @@ func buildPing(args []string) (pingConfig, error) {
 		return pingConfig{}, err
 	}
 
-	set := setFlagNames(fs)
 	opts, target, err := resolveCommon(fs, &cf, app.ModePing)
 	if err != nil {
 		return pingConfig{}, err
@@ -531,8 +527,8 @@ func buildPing(args []string) (pingConfig, error) {
 		return pingConfig{}, errors.New("count must be zero or greater")
 	}
 	// --deadline is validated here (not in Validate) since it never reaches app.Client.
-	if (set["w"] || set["deadline"]) && *deadline <= 0 {
-		return pingConfig{}, errors.New("--deadline must be greater than zero")
+	if *deadline < 0 {
+		return pingConfig{}, errors.New("--deadline must be zero or greater")
 	}
 	opts = append(opts, app.WithCount(*count), app.WithInterval(*interval))
 
@@ -543,18 +539,28 @@ func buildPing(args []string) (pingConfig, error) {
 	return pingConfig{client: client, target: target, deadline: *deadline}, nil
 }
 
-// parseErr maps a FlagSet parse error to the appropriate sentinel and prints the
-// command usage: to stdout for explicitly requested help (GNU convention, and
-// matching top-level -h), to stderr after a genuine parse error (whose message
-// the FlagSet already printed there).
-func parseErr(err error, usage func(io.Writer)) error {
+// parseErr handles a FlagSet parse error. Explicitly requested help prints the command
+// usage to stdout (GNU convention, matching top-level -h). A genuine parse error is
+// returned with a pointer to that help, for main to report as a usage error.
+func parseErr(err error, cmd string, usage func(io.Writer)) error {
 	if errors.Is(err, flag.ErrHelp) {
 		usage(os.Stdout)
 		return flag.ErrHelp
 	}
-	usage(os.Stderr)
-	return errUsageShown
+	return &parseError{err: err, cmd: cmd}
 }
+
+// parseError is a flag-parse failure; its message ends with a pointer to the command's help.
+type parseError struct {
+	err error
+	cmd string
+}
+
+func (e *parseError) Error() string {
+	return fmt.Sprintf("%v\nRun 'wsstat %s -h' for usage.", e.err, e.cmd)
+}
+
+func (e *parseError) Unwrap() error { return e.err }
 
 // countingWriter wraps a buffered writer and tracks the byte count, so the response-sink
 // closer can tell whether anything was ever recorded.
@@ -698,7 +704,7 @@ func runPing(args []string) error {
 // runCheck runs check mode. It prints the report on every non-runtime path and derives the exit
 // code from the verdicts: any `fail` yields exitCheckFailed (via errCheckFailed), making
 // `wsstat check <url>` a CI gate; warnings alone exit 0. Transport-level dial failures (an
-// unreachable endpoint), malformed headers, and output-write failures flow through runtimeErr
+// unreachable endpoint) and output-write failures flow through runtimeErr
 // (exit 1); under -o json those emit a structured error envelope. A server that answered but
 // refused or botched the upgrade is an RFC verdict in the report, not a runtime error.
 func runCheck(args []string) error {
