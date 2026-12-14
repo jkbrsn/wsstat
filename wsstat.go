@@ -442,9 +442,7 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	recorded := ws.recordReadErr(read.err)
-	close(ws.readFailed)
-	if recorded {
+	if ws.recordReadErr(read.err) {
 		ws.dispatchIncoming(read)
 	} else {
 		// The read was cut short by a teardown, not by the peer: the caller closed, the dial
@@ -455,6 +453,9 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		}
 		ws.finalizeSubscriptions(ws.terminalErr())
 	}
+	// Release a write pump waiting to tear down only once subscriptions have the error, and
+	// before the hand-off below, which can block on a full readChan.
+	close(ws.readFailed)
 	select {
 	case ws.readChan <- read:
 	case <-ws.ctx.Done():
