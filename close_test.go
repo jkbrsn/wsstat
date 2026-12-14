@@ -131,9 +131,10 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 // TestCloseEchoNotFabricatedMidWrite pins the close-echo contract when a write is torn down
 // mid-frame. coder kills the connection when a write's context ends, so the closing handshake
 // runs on a dead conn and its masked net.ErrClosed must not be read as a peer echo, at either
-// write site. In the stall cases the peer reads 1 MiB and then stops, so a 64 MiB write cannot
+// write site. In the stall cases the peer reads 64 KiB and then stops, so a 64 MiB write cannot
 // finish (it exceeds any loopback socket buffering) and is in flight, deterministically, when
-// its context ends: by the dial context's cancel or by the write's own timeout. In the flood
+// its context ends: by the dial context's cancel or by the write's own timeout. The head is
+// small so the peer has it well inside the 200ms timeout even on a loaded runner. In the flood
 // cases the peer keeps reading small messages, so the cancel can also land as a write returns
 // nil while coder's kill is already under way. The peer never echoes a close, so any status
 // but -1 is fabricated.
@@ -156,7 +157,7 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	tests := []struct {
 		name     string
 		write    func(ws *WSStat)
-		then     func(r io.Reader) // the peer after its first 1 MiB; nil stalls
+		then     func(r io.Reader) // the peer after its first 64 KiB; nil stalls
 		byCancel bool
 	}{
 		{name: "pump/cancel", write: pump, byCancel: true},
@@ -168,7 +169,7 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			target, stalled := stallingPeer(t, 1<<20, tc.then)
+			target, stalled := stallingPeer(t, 64<<10, tc.then)
 			timeout := 5 * time.Second
 			if !tc.byCancel {
 				timeout = 200 * time.Millisecond
@@ -338,6 +339,50 @@ func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
 	ws.Close()
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(),
 		"no close echo arrived; a pong write's timeout killed the connection")
+}
+
+// TestRecordCloseEchoWaitsOutWrite pins the ordering recordCloseEcho relies on: a write or ping
+// in flight when the closing handshake returns nil may be the one whose context end killed the
+// conn under it, so recordCloseEcho must wait for it to flag closeEchoLost before deciding
+// whether the nil means an echo. Real I/O cannot hold a writer between coder's kill and its
+// noteWriteEnd, so the test holds the writer's lock itself in the writer's place.
+func TestRecordCloseEchoWaitsOutWrite(t *testing.T) {
+	tests := []struct {
+		name         string
+		lock, unlock func(ws *WSStat)
+	}{
+		{
+			name:   "write",
+			lock:   func(ws *WSStat) { ws.writeMu.Lock() },
+			unlock: func(ws *WSStat) { ws.writeMu.Unlock() },
+		},
+		{
+			name:   "ping",
+			lock:   func(ws *WSStat) { ws.pingMu.RLock() },
+			unlock: func(ws *WSStat) { ws.pingMu.RUnlock() },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := New()
+			tc.lock(ws)
+			recorded := make(chan struct{})
+			go func() {
+				defer close(recorded)
+				ws.recordCloseEcho(websocket.StatusNormalClosure, nil)
+			}()
+			select {
+			case <-recorded:
+				t.Fatal("recordCloseEcho decided while a write was in flight")
+			case <-time.After(50 * time.Millisecond):
+			}
+			ws.closeEchoLost.Store(true) // what the write's noteWriteEnd does
+			tc.unlock(ws)
+			<-recorded
+			assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+				"the write's flag landed before the echo was recorded")
+		})
+	}
 }
 
 // TestWriteMessageFragmentedTimeoutIsCause pins that a fragmented write cut off by its own
