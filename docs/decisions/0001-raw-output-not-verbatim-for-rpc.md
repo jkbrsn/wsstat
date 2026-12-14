@@ -12,7 +12,7 @@ The flag-layout design doc states this verbatim guarantee holds for *all* messag
 kinds.
 
 Implementation exposed a constraint the design did not account for. By the time a
-response reaches the output layer (`Client.PrintResponse`, `internal/app/output.go`),
+response reaches the output layer (`Client.PrintResponse`, `internal/app/output_measure.go`),
 a JSON-RPC response has already been decoded into a `map[string]any` upstream in
 `measureJSON` (`internal/app/measurement.go`) — the original frame bytes are gone.
 Text and binary responses keep their raw form, because `processTextResponse` returns
@@ -30,7 +30,7 @@ not `-o raw`.
 `-o raw` writes payload bytes verbatim for text and binary messages. For
 `--rpc-method` responses, where the original frame is no longer available, it emits
 the decoded value re-marshaled as **compact JSON** (`rawResponseBytes` in
-`internal/app/output.go`). This is documented in the CLI help (`cmd/wsstat/usage.go`)
+`internal/app/output_measure.go`). This is documented in the CLI help (`cmd/wsstat/usage.go`)
 and the `PrintResponse` doc comment. We do not thread raw frame bytes through the
 core to make rpc truly verbatim.
 
@@ -47,6 +47,6 @@ core to make rpc truly verbatim.
 
 ## Sources
 
-- `internal/app/output.go` — `PrintResponse`, `rawResponseBytes`
+- `internal/app/output_measure.go` — `PrintResponse`, `rawResponseBytes`
 - `internal/app/measurement.go` — `measureJSON`, `processTextResponse`
 - `cmd/wsstat/usage.go` — `-o raw` help note
