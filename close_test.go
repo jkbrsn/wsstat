@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,9 +133,10 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 // TestCloseEchoNotFabricatedMidWrite pins the close-echo contract when a write is torn down
 // mid-frame. coder kills the connection when a write's context ends, so the closing handshake
 // runs on a dead conn and its masked net.ErrClosed must not be read as a peer echo, at either
-// write site. In the stall cases the peer reads 1 MiB and then stops, so a 64 MiB write cannot
+// write site. In the stall cases the peer reads 64 KiB and then stops, so a 64 MiB write cannot
 // finish (it exceeds any loopback socket buffering) and is in flight, deterministically, when
-// its context ends: by the dial context's cancel or by the write's own timeout. In the flood
+// its context ends: by the dial context's cancel or by the write's own timeout. The head is
+// small so the peer has it well inside the 200ms timeout even on a loaded runner. In the flood
 // cases the peer keeps reading small messages, so the cancel can also land as a write returns
 // nil while coder's kill is already under way. The peer never echoes a close, so any status
 // but -1 is fabricated.
@@ -156,7 +159,7 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	tests := []struct {
 		name     string
 		write    func(ws *WSStat)
-		then     func(r io.Reader) // the peer after its first 1 MiB; nil stalls
+		then     func(r io.Reader) // the peer after its first 64 KiB; nil stalls
 		byCancel bool
 	}{
 		{name: "pump/cancel", write: pump, byCancel: true},
@@ -168,7 +171,7 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			target, stalled := stallingPeer(t, 1<<20, tc.then)
+			target, stalled := stallingPeer(t, 64<<10, tc.then)
 			timeout := 5 * time.Second
 			if !tc.byCancel {
 				timeout = 200 * time.Millisecond
@@ -243,6 +246,249 @@ func stallingPeer(t *testing.T, n int64, then func(r io.Reader)) (*url.URL, <-ch
 		<-done
 	}()
 	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}, stalled
+}
+
+// TestCloseEchoNotFabricatedMidPing pins the close-echo contract for PingPongContext's ping
+// write. The peer never reads and both ends shrink their socket buffers, so a flood of pings
+// soon fills them until one ping write blocks mid-frame; its timeout kills the connection, and
+// the closing handshake then runs on a dead conn. The peer never echoes a close, so any status
+// but -1 is fabricated.
+func TestCloseEchoNotFabricatedMidPing(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	stop, peerDone := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-peerDone
+	})
+	t.Cleanup(func() { _ = ln.Close() }) // runs first, unblocking an Accept that never got a conn
+	go func() {
+		defer close(peerDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.(*net.TCPConn).SetReadBuffer(1)
+		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
+			return
+		}
+		<-stop // hold the connection open without reading
+	}()
+
+	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond),
+		WithUnboundedReads())
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	shrinkWriteBuffer(t, ws)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !ws.closed.Load() {
+			// Pace the flood: each ping's goroutine waits out its pong until the timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+			_ = ws.PingPongContext(ctx)
+			cancel()
+		}
+	}()
+	require.Eventually(t, func() bool { return ws.closed.Load() },
+		10*time.Second, time.Millisecond, "no ping write ever stalled and tore down")
+	ws.Close()
+	<-done
+	assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+		"no close echo arrived; the ping write's timeout killed the connection")
+}
+
+// TestCloseEchoNotFabricatedMidPong pins the close-echo contract for coder's internal pong
+// replies, which it writes from inside the read pump's Read under its own 5s timeout. The peer
+// floods pings and never reads, so a pong write eventually blocks mid-frame and that timeout
+// kills the connection; reads are unbounded, so the read bound cannot be what fires. Either the
+// read pump's failure starts the teardown, or a Close is already waiting out its grace behind
+// the stalled pong when the kill lands, racing the read pump's flag. The peer never echoes a
+// close, so any status but -1 is fabricated. The subtests run in parallel to share the 5s wait.
+func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
+	for _, closing := range []bool{false, true} {
+		name := map[bool]string{false: "pump-teardown", true: "close-in-flight"}[closing]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target, lastWrite := pingFloodPeer(t)
+			ws := New(WithCloseGrace(10*time.Second), WithUnboundedReads())
+			require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+			t.Cleanup(ws.Close)
+			shrinkWriteBuffer(t, ws)
+			if closing {
+				// The peer's writes stop once the client stops reading, stuck in its pong. A
+				// second without one rules out a merely slow reader, so the close frame
+				// queues behind the stalled pong instead of going out.
+				require.Eventually(t, func() bool {
+					return time.Since(time.Unix(0, lastWrite.Load())) > time.Second
+				}, 10*time.Second, 10*time.Millisecond, "the client never stopped reading")
+				// The pump may have torn down first on a starved runner; -1 must hold either way.
+				if err := ws.CloseWith(1000, ""); err != nil {
+					require.ErrorIs(t, err, ErrClosed)
+				}
+			}
+			require.Eventually(t, func() bool { return ws.closed.Load() },
+				15*time.Second, 5*time.Millisecond, "no pong write ever stalled and tore down")
+			ws.Close()
+			assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+				"no close echo arrived; a pong write's timeout killed the connection")
+		})
+	}
+}
+
+// pingFloodPeer starts a raw WebSocket peer that sends pings until its writes fail and never
+// reads, with its receive buffer shrunk so the client's pongs back up fast. It returns the time
+// of its last completed write, in Unix nanoseconds.
+func pingFloodPeer(t *testing.T) (*url.URL, *atomic.Int64) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var lastWrite atomic.Int64
+	lastWrite.Store(time.Now().UnixNano())
+	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.(*net.TCPConn).SetReadBuffer(1)
+		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
+			return
+		}
+		ping := append([]byte{0x89, 125}, make([]byte, 125)...)
+		// Blocks once the client stops reading; ends when the client's kill resets the conn.
+		for {
+			if _, err := conn.Write(ping); err != nil {
+				return
+			}
+			lastWrite.Store(time.Now().UnixNano())
+		}
+	}()
+	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}, &lastWrite
+}
+
+// shrinkWriteBuffer shrinks the client socket's send buffer to the OS minimum, so writes to a
+// peer that stopped reading back up after a few frames.
+func shrinkWriteBuffer(t *testing.T, ws *WSStat) {
+	t.Helper()
+	nc := ws.netConn.Load()
+	require.NotNil(t, nc)
+	tcp, ok := (*nc).(*net.TCPConn)
+	require.True(t, ok, "plain ws:// dial should capture a *net.TCPConn")
+	require.NoError(t, tcp.SetWriteBuffer(1))
+}
+
+// TestRecordCloseEchoWaitsOutWrite pins the ordering recordCloseEcho relies on: a write, ping,
+// or read in flight when the closing handshake returns nil may be the one whose context end
+// killed the conn under it, so recordCloseEcho must wait for it to flag closeEchoLost before
+// deciding whether the nil means an echo. Real I/O cannot hold a writer between coder's kill
+// and its flag, so the test holds the writer's lock itself, waits until recordCloseEcho is
+// parked on it, and only then flags and releases.
+func TestRecordCloseEchoWaitsOutWrite(t *testing.T) {
+	tests := []struct {
+		name         string
+		lock, unlock func(ws *WSStat)
+	}{
+		{
+			name:   "write",
+			lock:   func(ws *WSStat) { ws.writeMu.Lock() },
+			unlock: func(ws *WSStat) { ws.writeMu.Unlock() },
+		},
+		{
+			name:   "ping",
+			lock:   func(ws *WSStat) { ws.pingMu.RLock() },
+			unlock: func(ws *WSStat) { ws.pingMu.RUnlock() },
+		},
+		{
+			name:   "read",
+			lock:   func(ws *WSStat) { ws.readMu.Lock() },
+			unlock: func(ws *WSStat) { ws.readMu.Unlock() },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := New()
+			tc.lock(ws)
+			recorded := make(chan struct{})
+			go func() {
+				defer close(recorded)
+				ws.recordCloseEcho(websocket.StatusNormalClosure, nil)
+			}()
+			require.Eventually(t, func() bool {
+				select {
+				case <-recorded:
+					return true
+				default:
+				}
+				return parkedOnLock("recordCloseEcho", "TestRecordCloseEchoWaitsOutWrite")
+			}, 5*time.Second, time.Millisecond, "recordCloseEcho never ran")
+			select {
+			case <-recorded:
+				t.Fatal("recordCloseEcho decided while the writer held its lock")
+			default:
+			}
+			ws.closeEchoLost.Store(true) // what the writer does before releasing
+			tc.unlock(ws)
+			<-recorded
+			assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+				"the writer's flag landed before the echo was recorded")
+		})
+	}
+}
+
+// parkedOnLock reports whether a goroutine running fn, started by test, is parked acquiring
+// a sync mutex.
+func parkedOnLock(fn, test string) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		header, _, _ := strings.Cut(g, "\n")
+		_, creator, _ := strings.Cut(g, "created by ")
+		if strings.Contains(header, "[sync.") && strings.Contains(g, "."+fn+"(") &&
+			strings.Contains(creator, "."+test+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestWriteMessageFragmentedTimeoutIsCause pins that a fragmented write cut off by its own
+// timeout ends the connection and is reported as its cause, as the write pump's timeout is,
+// rather than the read pump's net.ErrClosed fallout from the conn the timeout killed.
+func TestWriteMessageFragmentedTimeoutIsCause(t *testing.T) {
+	target, _ := stallingPeer(t, 64<<10, nil)
+	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+
+	err = ws.WriteMessageFragmented(BinaryMessage, [][]byte{make([]byte, 64<<20)})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.True(t, ws.closed.Load(), "a failed fragmented write tears down before returning")
+	select {
+	case <-sub.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription did not end after the write timed out")
+	}
+
+	subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
+	require.ErrorIs(t, subErr, context.DeadlineExceeded)
+	assert.ErrorContains(t, subErr, "fragment")
 }
 
 // TestReceivedCloseStatus dials the shared echo server, initiates a client close with code
