@@ -56,6 +56,12 @@ reject() { local n="$1" re="$2"; shift 3; _run "$@"
 	elif ! grep -Eq -- "$re" "$ERRF"; then F "$n" "exit $RC but stderr !~ /$re/: $(errtail)"
 	else P "$n"; fi; }
 
+# reject_code NAME CODE REGEX -- CMD...   expect exit == CODE AND stderr matches REGEX
+reject_code() { local n="$1" code="$2" re="$3"; shift 4; _run "$@"
+	if [[ $RC -ne $code ]]; then F "$n" "expected exit $code, got $RC: $(errtail)"
+	elif ! grep -Eq -- "$re" "$ERRF"; then F "$n" "exit $RC but stderr !~ /$re/: $(errtail)"
+	else P "$n"; fi; }
+
 # outhas NAME REGEX -- CMD...       expect exit 0 AND stdout matches REGEX
 outhas() { local n="$1" re="$2"; shift 3; _run "$@"
 	if [[ $RC -ne 0 ]]; then F "$n" "expected exit 0, got $RC: $(errtail)"
@@ -407,6 +413,7 @@ ok "ping --count (alias)"      -- "$B" ping --count 3 -i 50ms "$WS_URL/echo"
 ok "ping --interval (alias)"   -- "$B" ping -c 2 --interval 50ms "$WS_URL/echo"
 ok "ping -w deadline"          -- timeout 5 "$B" ping -w 400ms -i 100ms "$WS_URL/echo"
 ok "ping --deadline (alias)"   -- timeout 5 "$B" ping --deadline 400ms -i 100ms "$WS_URL/echo"
+ok "ping -w 0 (no deadline)"   -- timeout 5 "$B" ping -c 2 -i 50ms -w 0 "$WS_URL/echo"
 ok "ping -o json"              -- "$B" ping -c 2 -i 50ms -o json "$WS_URL/echo"
 ok "ping -q"                   -- "$B" ping -c 2 -i 50ms -q "$WS_URL/echo"
 ok "ping -v"                   -- "$B" ping -c 2 -i 50ms -v "$WS_URL/echo"
@@ -435,6 +442,10 @@ reject "measure -c negative" "greater than 0"                -- "$B" -c -1 -t hi
 reject "no URL argument"     "exactly one URL"               -- "$B" -t hi
 reject "two URL arguments"   "exactly one URL"               -- "$B" -t hi "$WS_URL/echo" "$WS_URL/echo"
 reject "-o raw measure no msg" "requires --text or --rpc-method" -- "$B" -o raw "$WS_URL/echo"
+reject_code "-H empty name exits 2"  2 "header name must not be empty" -- "$B" -H ':v' -t hi "$WS_URL/echo"
+reject_code "unknown flag exits 2"   2 "^Error: flag provided but not defined" -- "$B" --bogus "$WS_URL/echo"
+reject_code "--resolve bad port exits 2" 2 'invalid port "x"' -- "$B" --resolve h:x:127.0.0.1 "$WS_URL/echo"
+reject_code "measure -c 0 exits 2"   2 "greater than 0" -- "$B" -c 0 -t hi "$WS_URL/echo"
 
 section "REJECT: axis purity (text-only flags under -o json|raw)"
 for o in json raw; do
@@ -469,7 +480,7 @@ reject "ping + --body"        "not supported in ping mode" -- "$B" ping --body c
 reject "ping + --clip"        "not supported in ping mode" -- "$B" ping --clip "$WS_URL/echo"
 reject "ping + -o raw"        "no meaning in ping mode"    -- "$B" ping -o raw "$WS_URL/echo"
 reject "ping -c negative"     "zero or greater"            -- "$B" ping -c -1 "$WS_URL/echo"
-reject "ping -w zero"         "greater than zero"          -- "$B" ping -w 0s "$WS_URL/echo"
+reject "ping -w negative"     "zero or greater"            -- "$B" ping -w -1s "$WS_URL/echo"
 reject "ping -i below floor"  "at least 10ms"              -- "$B" ping -i 1ms "$WS_URL/echo"
 # Stream-only flags under ping: the flag package must reject them outright.
 reject "ping + --once"             "not defined" -- "$B" ping --once "$WS_URL/echo"
