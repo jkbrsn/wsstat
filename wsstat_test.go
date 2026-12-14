@@ -2437,3 +2437,40 @@ func TestSubscriptionDialCancelReportsNilError(t *testing.T) {
 		assert.NoError(t, ws.ExtractResult().Subscriptions[sub.ID].Error, "iteration %d", i)
 	}
 }
+
+// TestWritesReturnAfterPeerCloseWithFullReadBuffer pins that a peer close does not wedge a
+// writer that never reads: with the read buffer full the read pump cannot hand off its close
+// error, and the write pump, failing on the closed connection, must still tear down so later
+// writes return instead of blocking on a pump-less write channel.
+func TestWritesReturnAfterPeerCloseWithFullReadBuffer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte("hello"))
+		time.Sleep(100 * time.Millisecond)
+		_ = conn.Close(websocket.StatusGoingAway, "bye")
+	}))
+	t.Cleanup(srv.Close)
+	target, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	ws := New(WithBufferSize(1), WithTimeout(2*time.Second))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	time.Sleep(500 * time.Millisecond) // frame fills readChan; the close error is stuck behind it
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			ws.WriteMessage(TextMessage, []byte("x"))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("WriteMessage blocked after the peer closed")
+	}
+}

@@ -175,6 +175,8 @@ type WSStat struct {
 	// writeMu is held by the write pump across a write and the recording of its failure, so
 	// the read pump can wait out a write whose timeout closed the connection under it.
 	writeMu sync.Mutex
+	// readFailed is closed once the read pump has recorded the error that ended its reads.
+	readFailed chan struct{}
 }
 
 // New creates and returns a new WSStat instance. To adjust channel buffer size or timeouts,
@@ -213,6 +215,7 @@ func New(opts ...Option) *WSStat {
 		ctx:                       ctx,
 		cancel:                    cancel,
 		readChan:                  make(chan *wsRead, cfg.bufferSize),
+		readFailed:                make(chan struct{}),
 		writeChan:                 make(chan *wsWrite, cfg.bufferSize),
 		timeout:                   cfg.timeout,
 		closeGrace:                cfg.closeGrace,
@@ -439,7 +442,9 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	if ws.recordReadErr(read.err) {
+	recorded := ws.recordReadErr(read.err)
+	close(ws.readFailed)
+	if recorded {
 		ws.dispatchIncoming(read)
 	} else {
 		// The read was cut short by a teardown, not by the peer: the caller closed, the dial
@@ -551,16 +556,26 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 	}, deadlineHit
 }
 
+// awaitReadCause is the write pump's wait after a write lost its connection to something else:
+// the read pump, failing on the same closed connection, records the real cause before teardown
+// can mask it. Bounded, so a read pump stuck handing off its error cannot wedge the teardown.
+func (ws *WSStat) awaitReadCause() {
+	select {
+	case <-ws.readFailed:
+	case <-ws.ctx.Done():
+	case <-time.After(ws.timeout):
+	}
+}
+
 // writePump writes messages to the WebSocket connection.
 func (ws *WSStat) writePump() {
 	fallout := false
 	defer func() {
 		ws.wgPumps.Done()
-		// A write that lost its connection to something else leaves teardown to the read pump:
-		// it fails on the same closed connection and records the real cause first.
-		if !fallout {
-			ws.teardown()
+		if fallout {
+			ws.awaitReadCause()
 		}
+		ws.teardown()
 	}()
 
 	for {
