@@ -36,8 +36,10 @@ done
 for arch in amd64 arm64; do
   grep -q "go\.dev/dl/go[0-9.]*\.linux-$arch\.tar\.gz" snap/snapcraft.yaml || \
     { echo "::error::snapcraft.yaml: no linux-$arch Go tarball"; fail=1; }
-  grep -qE "on $arch: sha256/[0-9a-f]{64}" snap/snapcraft.yaml || \
-    { echo "::error::snapcraft.yaml: no linux-$arch Go tarball sha256 source-checksum"; fail=1; }
+  # The checksum line names its tarball, so a bump that leaves an old hash fails here.
+  grep -qE "on $arch: sha256/[0-9a-f]{64} # go$canon\.linux-$arch\.tar\.gz\$" \
+    snap/snapcraft.yaml || { echo "::error::snapcraft.yaml: no sha256 source-checksum" \
+    "tagged '# go$canon.linux-$arch.tar.gz'"; fail=1; }
 done
 while read -r line; do
   check "snapcraft.yaml go tarball (${line#* })" "${line%% *}"
