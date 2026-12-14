@@ -128,6 +128,123 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 	ws.Close()
 }
 
+// TestCloseEchoNotFabricatedMidWrite pins the close-echo contract when a write is torn down
+// mid-frame. coder kills the connection when a write's context ends, so the closing handshake
+// runs on a dead conn and its masked net.ErrClosed must not be read as a peer echo, at either
+// write site. In the stall cases the peer reads 1 MiB and then stops, so a 64 MiB write cannot
+// finish (it exceeds any loopback socket buffering) and is in flight, deterministically, when
+// its context ends: by the dial context's cancel or by the write's own timeout. In the flood
+// cases the peer keeps reading small messages, so the cancel can also land as a write returns
+// nil while coder's kill is already under way. The peer never echoes a close, so any status
+// but -1 is fabricated.
+func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
+	big := make([]byte, 64<<20)
+	small := make([]byte, 8<<10)
+	pump := func(ws *WSStat) { ws.WriteMessage(BinaryMessage, big) }
+	fragmented := func(ws *WSStat) { _ = ws.WriteMessageFragmented(BinaryMessage, [][]byte{big}) }
+	pumpFlood := func(ws *WSStat) {
+		for !ws.closed.Load() {
+			ws.WriteMessage(BinaryMessage, small)
+		}
+	}
+	frags := make([][]byte, 16)
+	for i := range frags {
+		frags[i] = small[:512]
+	}
+	fragmentedFlood := func(ws *WSStat) { floodFragmented(ws, frags) }
+	drain := func(r io.Reader) { _, _ = io.Copy(io.Discard, r) }
+	tests := []struct {
+		name     string
+		write    func(ws *WSStat)
+		then     func(r io.Reader) // the peer after its first 1 MiB; nil stalls
+		byCancel bool
+	}{
+		{name: "pump/cancel", write: pump, byCancel: true},
+		{name: "pump/timeout", write: pump},
+		{name: "pump/flood-cancel", write: pumpFlood, then: drain, byCancel: true},
+		{name: "fragmented/cancel", write: fragmented, byCancel: true},
+		{name: "fragmented/timeout", write: fragmented},
+		{name: "fragmented/flood-cancel", write: fragmentedFlood, then: drain, byCancel: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			target, stalled := stallingPeer(t, 1<<20, tc.then)
+			timeout := 5 * time.Second
+			if !tc.byCancel {
+				timeout = 200 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// Unbounded reads keep the read bound out of it: only the write's context may end
+			// the connection. A cancel between writes leaves it alive, and the handshake then
+			// waits out the grace for the echo that never comes.
+			ws := New(WithTimeout(timeout), WithCloseGrace(200*time.Millisecond),
+				WithUnboundedReads())
+			require.NoError(t, ws.DialContext(ctx, target, http.Header{}))
+			go tc.write(ws)
+
+			select {
+			case <-stalled:
+			case <-time.After(5 * time.Second):
+				t.Fatal("peer never received the head of the write")
+			}
+			if tc.byCancel {
+				cancel()
+			}
+			require.Eventually(t, func() bool { return ws.closed.Load() },
+				5*time.Second, time.Millisecond, "the write's end never tore down")
+			ws.Close()
+			assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+				"no close echo arrived; the write's context end killed the connection")
+		})
+	}
+}
+
+// floodFragmented writes frags as fragmented messages until a write fails.
+func floodFragmented(ws *WSStat, frags [][]byte) {
+	for {
+		if err := ws.WriteMessageFragmented(BinaryMessage, frags); err != nil {
+			return
+		}
+	}
+}
+
+// stallingPeer starts a raw WebSocket peer that completes the handshake, reads n bytes, and
+// signals on the returned channel. It then runs then on the rest of the stream, or with then
+// nil holds the connection open without reading. It never echoes a close.
+func stallingPeer(t *testing.T, n int64, then func(r io.Reader)) (*url.URL, <-chan struct{}) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	stalled := make(chan struct{})
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(done)
+		_ = ln.Close()
+	})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		if err := rawHandshake(br, conn); err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, br, n); err != nil {
+			return
+		}
+		close(stalled)
+		if then != nil {
+			then(br)
+			return
+		}
+		<-done
+	}()
+	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}, stalled
+}
+
 // TestReceivedCloseStatus dials the shared echo server, initiates a client close with code
 // 1000 while a reader drains, and asserts the peer's echoed close status is captured. The
 // drained read error carrying the status loses its delivery race with teardown (settling the
