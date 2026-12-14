@@ -2,7 +2,6 @@ package app
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,7 +108,7 @@ func (c *Client) colorizeRed(text string) string {
 
 // printJSONLine prints a JSON line.
 func (c *Client) printJSONLine(payload any) error {
-	data, err := json.Marshal(payload)
+	data, err := marshalJSON(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON output: %w", err)
 	}

@@ -51,9 +51,11 @@ func versionAllowedOnDecode(v string, allowV1 bool) bool {
 }
 
 // decodeJSONRPCResponse parses data as a JSON-RPC response and returns it as a map of the
-// recognized fields (jsonrpc when present, id, and exactly one of result/error). When rpcVersion
-// is "1.0" it also accepts version-less / 1.0 payloads: an "error":null is treated as absent, and
-// a "result":null alongside a real error is treated as absent so a 1.0 error response decodes.
+// recognized fields (jsonrpc when present, id, and exactly one of result/error). id and
+// result/error are kept as json.RawMessage, so their numbers and key order survive
+// re-encoding. When rpcVersion is "1.0" it also accepts version-less / 1.0 payloads: an
+// "error":null is treated as absent, and a "result":null alongside a real error is treated as
+// absent so a 1.0 error response decodes.
 func decodeJSONRPCResponse(data []byte, rpcVersion string) (map[string]any, error) {
 	allowV1 := rpcVersion == rpcVersion1
 	var raw struct {
@@ -98,27 +100,25 @@ func decodeJSONRPCResponse(data []byte, rpcVersion string) (map[string]any, erro
 	}
 
 	if len(raw.ID) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw.ID))
+		dec.UseNumber()
 		var id any
-		if err := json.Unmarshal(raw.ID, &id); err != nil {
+		if err := dec.Decode(&id); err != nil {
 			return nil, fmt.Errorf("invalid id field: %w", err)
 		}
 		switch id.(type) {
-		case nil, string, float64:
+		case nil, string, json.Number:
 		default:
 			return nil, errors.New("id field must be a string or a number")
 		}
-		out["id"] = id
+		out["id"] = raw.ID
 	}
 
-	field, rawField := "result", raw.Result
-	if !resultExists {
-		field, rawField = "error", raw.Error
+	if resultExists {
+		out["result"] = raw.Result
+	} else {
+		out["error"] = raw.Error
 	}
-	var val any
-	if err := json.Unmarshal(rawField, &val); err != nil {
-		return nil, fmt.Errorf("invalid %s field: %w", field, err)
-	}
-	out[field] = val
 
 	return out, nil
 }

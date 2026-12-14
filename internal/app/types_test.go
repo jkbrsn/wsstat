@@ -41,3 +41,21 @@ func TestEmitJSONErrorWriteFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "write error envelope")
 }
+
+func TestParseJSONPayload(t *testing.T) {
+	t.Run("compacts without decoding", func(t *testing.T) {
+		got, ok := parseJSONPayload([]byte(" {\"n\": 12345678901234567890,\n \"h\": \"<&>\"} "))
+		require.True(t, ok)
+		assert.Equal(t, json.RawMessage(`{"n":12345678901234567890,"h":"<&>"}`), got)
+	})
+
+	t.Run("invalid UTF-8 is not embedded raw", func(t *testing.T) {
+		_, ok := parseJSONPayload([]byte("\"\xff\""))
+		assert.False(t, ok)
+	})
+
+	t.Run("trailing data is not JSON", func(t *testing.T) {
+		_, ok := parseJSONPayload([]byte(`{} {}`))
+		assert.False(t, ok)
+	})
+}

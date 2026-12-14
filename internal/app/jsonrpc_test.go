@@ -33,7 +33,11 @@ func TestDecodeJSONRPCResponse2(t *testing.T) {
 		in := []byte(`{"jsonrpc":"2.0","id":"1","result":"0x1"}`)
 		got, err := decodeJSONRPCResponse(in, "2.0")
 		require.NoError(t, err)
-		assert.Equal(t, map[string]any{"jsonrpc": "2.0", "id": "1", "result": "0x1"}, got)
+		assert.Equal(t, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      json.RawMessage(`"1"`),
+			"result":  json.RawMessage(`"0x1"`),
+		}, got)
 	})
 
 	t.Run("error response", func(t *testing.T) {
@@ -41,8 +45,8 @@ func TestDecodeJSONRPCResponse2(t *testing.T) {
 			[]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"x"}}`), "2.0")
 		require.NoError(t, err)
 		assert.Equal(t, "2.0", got["jsonrpc"])
-		assert.Equal(t, float64(1), got["id"])
-		assert.IsType(t, map[string]any{}, got["error"])
+		assert.Equal(t, json.RawMessage(`1`), got["id"])
+		assert.Equal(t, json.RawMessage(`{"code":-32601,"message":"x"}`), got["error"])
 		_, hasResult := got["result"]
 		assert.False(t, hasResult)
 	})
@@ -51,7 +55,7 @@ func TestDecodeJSONRPCResponse2(t *testing.T) {
 		in := []byte(`{"jsonrpc":"2.0","id":"1","result":"ok","error":null}`)
 		got, err := decodeJSONRPCResponse(in, "2.0")
 		require.NoError(t, err)
-		assert.Equal(t, "ok", got["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), got["result"])
 		_, hasErr := got["error"]
 		assert.False(t, hasErr)
 	})
@@ -79,7 +83,7 @@ func TestDecodeJSONRPCResponse1(t *testing.T) {
 	t.Run("version-less result response", func(t *testing.T) {
 		got, err := decodeJSONRPCResponse([]byte(`{"id":1,"result":"ok","error":null}`), "1.0")
 		require.NoError(t, err)
-		assert.Equal(t, "ok", got["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), got["result"])
 		_, hasVersion := got["jsonrpc"]
 		assert.False(t, hasVersion, "implicit 1.0 carries no version field")
 		_, hasErr := got["error"]
@@ -89,7 +93,7 @@ func TestDecodeJSONRPCResponse1(t *testing.T) {
 	t.Run("1.0 error response with null result", func(t *testing.T) {
 		got, err := decodeJSONRPCResponse([]byte(`{"id":1,"result":null,"error":"boom"}`), "1.0")
 		require.NoError(t, err)
-		assert.Equal(t, "boom", got["error"])
+		assert.Equal(t, json.RawMessage(`"boom"`), got["error"])
 		_, hasResult := got["result"]
 		assert.False(t, hasResult)
 	})
@@ -99,7 +103,7 @@ func TestDecodeJSONRPCResponse1(t *testing.T) {
 		got, err := decodeJSONRPCResponse(in, "1.0")
 		require.NoError(t, err)
 		assert.Equal(t, "1.0", got["jsonrpc"])
-		assert.Equal(t, "ok", got["result"])
+		assert.Equal(t, json.RawMessage(`"ok"`), got["result"])
 	})
 
 	t.Run("version-less rejected when not allowed", func(t *testing.T) {

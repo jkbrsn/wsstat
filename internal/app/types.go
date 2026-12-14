@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"unicode/utf8"
 
 	"github.com/jkbrsn/wsstat/v3"
 )
@@ -158,7 +159,7 @@ func EmitJSONError(w io.Writer, err error) error {
 		Type:   "error",
 		Error:  err.Error(),
 	}
-	data, mErr := json.Marshal(env)
+	data, mErr := marshalJSON(env)
 	if mErr != nil {
 		return fmt.Errorf("failed to marshal error envelope: %w", mErr)
 	}
@@ -269,8 +270,9 @@ func buildTimingTimeline(result *wsstat.Result) *timingTimelineJSON {
 	return &timeline
 }
 
-// renderJSON re-marshals JSON data for display. When compact is true the output
-// is a single line; otherwise it is pretty-printed with two-space indentation.
+// renderJSON reformats JSON data for display without decoding it, so numbers, key order and
+// string escapes stay as received. When compact is true the output is a single line;
+// otherwise it is indented with two spaces.
 //
 // revive:disable:flag-parameter allow
 func renderJSON(data []byte, compact bool) (string, error) {
@@ -281,21 +283,29 @@ func renderJSON(data []byte, compact bool) (string, error) {
 	if trimmed[0] != '{' && trimmed[0] != '[' {
 		return "", errors.New("not JSON")
 	}
-	var anyJSON any
-	if err := json.Unmarshal(trimmed, &anyJSON); err != nil {
-		return "", fmt.Errorf("invalid JSON: %w", err)
-	}
-	var out []byte
+	var out bytes.Buffer
 	var err error
 	if compact {
-		out, err = json.Marshal(anyJSON)
+		err = json.Compact(&out, trimmed)
 	} else {
-		out, err = json.MarshalIndent(anyJSON, "", "  ")
+		err = json.Indent(&out, trimmed, "", "  ")
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to format JSON: %w", err)
+		return "", fmt.Errorf("invalid JSON: %w", err)
 	}
-	return string(out), nil
+	return out.String(), nil
+}
+
+// marshalJSON is json.Marshal without HTML escaping, so "<", ">" and "&" in payloads and
+// messages are written as-is.
+func marshalJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func normalizeResponseForJSON(value any) any {
@@ -320,16 +330,19 @@ func normalizeResponseForJSON(value any) any {
 	}
 }
 
+// parseJSONPayload returns data as a compacted json.RawMessage when it holds a single JSON
+// value, so it embeds in a JSON record with numbers, key order and escapes intact. Invalid
+// UTF-8 is rejected, leaving the caller to fall back to a (sanitized) string.
 func parseJSONPayload(data []byte) (any, bool) {
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
+	if len(trimmed) == 0 || !utf8.Valid(trimmed) {
 		return nil, false
 	}
-	var payload any
-	if err := json.Unmarshal(trimmed, &payload); err != nil {
+	var out bytes.Buffer
+	if err := json.Compact(&out, trimmed); err != nil {
 		return nil, false
 	}
-	return payload, true
+	return json.RawMessage(out.Bytes()), true
 }
 
 func messageTypeLabel(messageType int) string {

@@ -137,7 +137,7 @@ func printOutputFlags(w io.Writer, mode string) {
 	}
 	fmt.Fprintln(w, "        NO_COLOR (any value) in the environment forces color off under --color auto.")
 	if !noPayload {
-		fmt.Fprintln(w, "        -o raw with --rpc-method emits compact JSON (the frame is decoded before output).")
+		fmt.Fprintln(w, "        -o raw with --rpc-method emits the response frame as compact JSON.")
 	}
 	if mode == modeStream {
 		fmt.Fprintln(w, "        -o raw concatenates stream frames undelimited (binary-safe); use -o json for delimited streaming.")
