@@ -21,10 +21,12 @@ check() { # <label> <found>
   fi
 }
 
-# Every workflow that defines GO_VERSION; the reusable gates must define one.
-grep -q 'GO_VERSION:' .github/workflows/quality-gates.yml || \
-  { echo "::error::no GO_VERSION in .github/workflows/quality-gates.yml"; exit 1; }
+# Every workflow that uses env.GO_VERSION must define it, and every definition must match.
 for f in .github/workflows/*.yml; do
+  if grep -q 'env\.GO_VERSION' "$f" && ! grep -q 'GO_VERSION:' "$f"; then
+    echo "::error::$f uses env.GO_VERSION but does not define it"
+    fail=1
+  fi
   while read -r v; do
     check "$f GO_VERSION" "$v"
   done < <(sed -nE "s/^[[:space:]]*GO_VERSION:[[:space:]]*[\"']?([^\"'[:space:]#]*).*\$/\1/p" "$f")
