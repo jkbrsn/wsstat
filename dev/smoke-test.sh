@@ -114,6 +114,21 @@ check_file_record() {
 	grep -q "smoke-payload" "$out"
 }
 
+# check_stream_write_failure streams to /push, which never reads, with a payload far larger
+# than the socket buffers, so the subscribe write times out. The run must blame the write, not
+# the read pump's follow-on "use of closed network connection" on the connection the write's
+# timeout closed. The run itself exits 1, so only its output is asserted.
+check_stream_write_failure() {
+	local dir out
+	dir=$(mktemp -d)
+	# shellcheck disable=SC2064
+	trap "rm -rf '$dir'" RETURN
+	head -c $((32 << 20)) /dev/zero | tr '\0' a >"$dir/big.txt"
+	out=$("$WSSTAT" stream --timeout 300ms --close-timeout 300ms -t "@$dir/big.txt" \
+		"$WS_URL/push?rate=20" 2>&1) || true
+	grep -q "subscription error: failed to write" <<<"$out"
+}
+
 # check_wss_verify_ca fetches the mock's self-signed cert over the plain port and
 # trusts it via SSL_CERT_FILE, then dials wss:// WITHOUT -insecure. This is the
 # only case that exercises a successful *verifying* TLS handshake end-to-end (the
@@ -191,6 +206,7 @@ check "timeout trips"      bash -c "! $WSSTAT -timeout 1s -t hi $WS_URL/slow"
 check "large frame"        bash -c "$WSSTAT -o raw --rpc-method ws_large $WS_URL/large | wc -c | awk '{exit (\$1 > 32768) ? 0 : 1}'"
 check "abrupt close"       bash -c "! $WSSTAT -t hi $WS_URL/close-abrupt"
 check "teardown bound"     check_teardown_bound
+check "stream write failure" check_stream_write_failure
 
 # --- TLS / wss:// -----------------------------------------------------------
 check "wss insecure"       "$WSSTAT" -insecure -t hi "$WSS_URL/echo"
