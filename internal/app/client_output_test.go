@@ -74,11 +74,8 @@ func TestColorEnabled(t *testing.T) {
 
 	t.Run("auto mode without NO_COLOR uses TTY detection", func(t *testing.T) {
 		client := &Client{colorMode: "auto"}
-		prev, hadEnv := os.LookupEnv("NO_COLOR")
-		if hadEnv {
-			require.NoError(t, os.Unsetenv("NO_COLOR"))
-			defer func() { _ = os.Setenv("NO_COLOR", prev) }()
-		}
+		t.Setenv("NO_COLOR", "") // registers the restore
+		require.NoError(t, os.Unsetenv("NO_COLOR"))
 		// Result depends on whether stdout is a TTY - just check it doesn't panic
 		_ = client.colorEnabled()
 	})

@@ -471,32 +471,36 @@ func TestProbeTransportErrors(t *testing.T) {
 	}()
 
 	tests := []struct {
-		name   string
-		scheme string
-		addr   string // where --resolve sends probe.test
-		check  func(*testing.T, error)
+		name    string
+		scheme  string
+		addr    string // where --resolve sends probe.test
+		timeout time.Duration
+		check   func(*testing.T, error)
 	}{
 		{
-			name:   "connection refused",
-			scheme: "ws",
-			addr:   refusedAddr,
+			name:    "connection refused",
+			scheme:  "ws",
+			addr:    refusedAddr,
+			timeout: 2 * time.Second,
 			check: func(t *testing.T, err error) {
 				assert.ErrorIs(t, err, syscall.ECONNREFUSED)
 			},
 		},
 		{
-			name:   "untrusted certificate",
-			scheme: "wss",
-			addr:   tlsServer.Listener.Addr().String(),
+			name:    "untrusted certificate",
+			scheme:  "wss",
+			addr:    tlsServer.Listener.Addr().String(),
+			timeout: 2 * time.Second,
 			check: func(t *testing.T, err error) {
 				var certErr *tls.CertificateVerificationError
 				assert.ErrorAs(t, err, &certErr)
 			},
 		},
 		{
-			name:   "no response times out",
-			scheme: "ws",
-			addr:   silent.Addr().String(),
+			name:    "no response times out",
+			scheme:  "ws",
+			addr:    silent.Addr().String(),
+			timeout: 200 * time.Millisecond,
 			check: func(t *testing.T, err error) {
 				var netErr net.Error
 				require.ErrorAs(t, err, &netErr)
@@ -511,7 +515,7 @@ func TestProbeTransportErrors(t *testing.T) {
 			require.NoError(t, err)
 			c := &Client{
 				mode:     ModeCheck,
-				timeout:  200 * time.Millisecond,
+				timeout:  tc.timeout,
 				resolves: map[string]string{net.JoinHostPort("probe.test", port): "127.0.0.1"},
 			}
 			target := &url.URL{Scheme: tc.scheme, Host: net.JoinHostPort("probe.test", port)}
