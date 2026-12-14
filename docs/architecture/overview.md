@@ -71,11 +71,14 @@ is held in an `atomic.Pointer` so the pumps can load-and-nil-check it without lo
    coder's own `Close` blocks on a hard-coded ~5s wait for the echo; a write-only or non-echoing
    peer never echoes, so on `closeGrace` expiry wsstat forces the **raw** socket shut to unblock
    coder's read instead of stalling the full 5s.
-2. **Then cancel the context**, stopping the pumps and finalizing any subscriptions.
+2. **Then cancel the contexts**, stopping the pumps and finalizing any subscriptions.
 3. **Then wait** for the pumps to drain, bounded by a timeout.
 
-Cancelling the context *before* the graceful close would kill the read pump before the echo
-arrives and force an ungraceful 1006 teardown — hence the order. The raw `net.Conn` is captured
+Reads run under their own context (`readCtx`), not the dial context: coder drops the socket as soon
+as a read's context ends, so a read tied to the caller's context would die before the echo arrives
+and force an ungraceful 1006 teardown. The dial context still bounds the dial, and its end (Ctrl-C,
+a deadline) stops the write pump, which starts the same graceful teardown; `readCtx` is cancelled
+only after step 1. The raw `net.Conn` is captured
 during dialing (the underlying socket, not the TLS wrapper) precisely so step 1 can force it shut;
 `closeGrace` is exposed via `WithCloseGrace`.
 

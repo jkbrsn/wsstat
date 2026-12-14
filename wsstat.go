@@ -128,10 +128,16 @@ type WSStat struct {
 	subscriptionFirstEvent    time.Time
 	subscriptionLastEvent     time.Time
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	closeOnce sync.Once
-	closed    atomic.Bool // set once Close begins; distinguishes closed from never-dialed
+	ctx    context.Context
+	cancel context.CancelFunc
+	// readCtx bounds the read pump's reads. Unlike ctx it is not derived from the dial
+	// context, and teardown cancels it only after the closing handshake: coder kills the
+	// connection the moment a read context ends, so reading under ctx would drop the socket
+	// on caller cancellation before the handshake could send its Close frame.
+	readCtx    context.Context
+	readCancel context.CancelFunc
+	closeOnce  sync.Once
+	closed     atomic.Bool // set once Close begins; distinguishes closed from never-dialed
 	// callerClosed is set only by the exported Close (and CloseWith), not by the pumps'
 	// self-teardown, so a subscription ended by the caller can report a nil Error while one
 	// ended by a connection failure keeps it.
@@ -203,12 +209,15 @@ func New(opts ...Option) *WSStat {
 	timings := &wsTimings{}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	readCtx, readCancel := context.WithCancel(context.Background())
 	ws := &WSStat{
 		log:                       cfg.logger.With().Str("pkg", "wsstat").Logger(),
 		timings:                   timings,
 		result:                    result,
 		ctx:                       ctx,
 		cancel:                    cancel,
+		readCtx:                   readCtx,
+		readCancel:                readCancel,
 		readChan:                  make(chan *wsRead, cfg.bufferSize),
 		writeChan:                 make(chan *wsWrite, cfg.bufferSize),
 		timeout:                   cfg.timeout,
@@ -436,13 +445,21 @@ func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
 		// can record.
 		ws.closeEchoLost.Store(true)
 	}
-	if errors.Is(ws.ctx.Err(), context.Canceled) {
-		// The read was aborted by cancellation, not by the peer: the caller canceled the dial
+	ctxErr := ws.ctx.Err()
+	if errors.Is(ctxErr, context.Canceled) {
+		// The read was ended by cancellation, not by the peer: the caller canceled the dial
 		// context or called Close, or a teardown after another pump's failure canceled it.
-		// The aborted read is not a subscription error; end subscriptions with the failure
-		// that caused the teardown, if any.
+		// The read's error (an aborted read, or the peer's echo of the Close frame a canceled
+		// dial context triggers) is not a subscription error; end subscriptions with the
+		// failure that caused the teardown, if any.
 		ws.finalizeSubscriptions(ws.terminalErr())
 	} else {
+		if ctxErr != nil {
+			// The dial context's deadline began the teardown; the read's error is only its
+			// fallout (the peer's echo of the Close frame, or the forced close), so report
+			// the deadline instead.
+			read.err = ctxErr
+		}
 		ws.recordPumpErr(read.err)
 		ws.dispatchIncoming(read)
 	}
@@ -507,7 +524,9 @@ func (ws *WSStat) recordCloseEcho(sent websocket.StatusCode, err error) {
 // subscription is active, WithUnboundedReads was not set, and no close is in progress.
 // Subscriptions (and unbounded-read sessions such as a ping/pong monitor) are long-lived and
 // idle by nature, so a per-read deadline would tear them down after a quiet interval; in those
-// modes the read blocks until ws.ctx is canceled (Close). deadlineHit reports that the bound
+// modes the read blocks until the peer closes or teardown ends it. Reads run under readCtx,
+// never the dial context: when that context ends, the write pump starts teardown, whose closing
+// handshake needs the read side alive to receive the echo. deadlineHit reports that the bound
 // fired (a one-shot timeout) rather than a real transport error or context cancel.
 //
 // The bound is a manual timer rather than a context deadline: coder kills the whole connection
@@ -520,11 +539,11 @@ func (ws *WSStat) recordCloseEcho(sent websocket.StatusCode, err error) {
 // registered while the read was already blocked. It stands down once ws.closed is set, leaving
 // closeGrace as the close-phase bound.
 func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
-	readCtx := ws.ctx
+	readCtx := ws.readCtx
 	var timedOut atomic.Bool
 	if !ws.unboundedReads && !ws.hasActiveSubscriptions() && !ws.closed.Load() {
 		var cancel context.CancelFunc
-		readCtx, cancel = context.WithCancel(ws.ctx)
+		readCtx, cancel = context.WithCancel(ws.readCtx)
 		defer cancel()
 		timer := time.AfterFunc(ws.timeout, func() {
 			if ws.closed.Load() || ws.hasActiveSubscriptions() {
@@ -593,9 +612,10 @@ func (ws *WSStat) writePump() {
 	}
 }
 
-// DialContext establishes a new WebSocket connection bound to ctx. Canceling ctx (or calling
-// Close) tears down the connection and unblocks in-flight reads and writes. If required, specify
-// custom headers to merge with the default headers.
+// DialContext establishes a new WebSocket connection bound to ctx. Canceling ctx aborts a dial
+// in progress; once connected, canceling ctx (or calling Close) unblocks in-flight reads and
+// writes and closes the connection with the RFC 6455 closing handshake, bounded by
+// WithCloseGrace. If required, specify custom headers to merge with the default headers.
 //
 // A WSStat instance is single-use: after a successful dial (or a Close), DialContext returns
 // an error; create a new instance to reconnect. A failed dial leaves the instance reusable.
@@ -820,19 +840,31 @@ func (ws *WSStat) PingPongContext(ctx context.Context) error {
 		return ErrConnectionNotEstablished
 	}
 
-	pingCtx, cancel := context.WithTimeout(ctx, ws.timeout)
-	defer cancel()
-	stop := context.AfterFunc(ws.ctx, cancel)
-	defer stop()
-
+	// coder drops the connection when the context of an in-flight write ends, so the ping
+	// runs under the read timeout alone and ctx and the connection's context only cut the
+	// wait short: a cancel landing mid-write would otherwise cost the closing handshake. An
+	// abandoned ping ends at its pong, the timeout, or teardown's close.
+	pingCtx, cancel := context.WithTimeout(context.Background(), ws.timeout)
+	done := make(chan error, 1)
 	// Record both ends only once the round-trip completed. A ping whose pong never arrives
 	// records no timing at all, keeping the write/read ledgers pairable — an unbalanced
 	// ledger makes calculateResultLocked zero MessageRTT and MessageCount for the rest of
 	// the connection's life. Popping the write on error is not an option: PingPong is not
 	// serialized against WriteMessage, so it could remove another goroutine's entry.
 	start := time.Now()
-	if err := conn.Ping(pingCtx); err != nil {
-		return err
+	go func() {
+		defer cancel()
+		done <- conn.Ping(pingCtx)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return fmt.Errorf("failed to wait for pong: %w", ctx.Err())
+	case <-ws.ctx.Done():
+		return fmt.Errorf("failed to wait for pong: %w", ws.ctx.Err())
 	}
 
 	ws.timings.mu.Lock()
@@ -1097,6 +1129,7 @@ func (ws *WSStat) teardown() {
 
 		// Now stop the pumps and finalize subscriptions.
 		ws.cancel()
+		ws.readCancel()
 
 		ws.finalizeSubscriptions(ws.terminalErr())
 

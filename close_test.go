@@ -295,6 +295,58 @@ func TestCloseWith(t *testing.T) {
 	})
 }
 
+// TestDialContextEndClosesGracefully pins that ending the dial context (a cancel or a deadline)
+// closes an established connection with the closing handshake rather than dropping the socket:
+// the peer must observe a normal closure, and the client its echo.
+func TestDialContextEndClosesGracefully(t *testing.T) {
+	// Both end the context only once the read pump is blocked on the idle connection.
+	const after = 100 * time.Millisecond
+	tests := []struct {
+		name   string
+		newCtx func(context.Context) (context.Context, context.CancelFunc)
+	}{
+		{name: "cancel", newCtx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			time.AfterFunc(after, cancel)
+			return ctx, cancel
+		}},
+		{name: "deadline", newCtx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, after)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotErr := make(chan error, 1)
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.CloseNow() }()
+				_, _, err = conn.Read(r.Context())
+				gotErr <- err
+			}
+			srv := httptest.NewServer(http.HandlerFunc(handler))
+			defer srv.Close()
+
+			target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String()}
+			ctx, cancel := tc.newCtx(t.Context())
+			defer cancel()
+			ws := New(WithUnboundedReads())
+			require.NoError(t, ws.DialContext(ctx, target, http.Header{}))
+
+			select {
+			case err := <-gotErr:
+				assert.Equal(t, websocket.StatusNormalClosure, websocket.CloseStatus(err))
+			case <-time.After(2 * time.Second):
+				t.Fatal("server never observed the connection end")
+			}
+			ws.Close()
+			assert.Equal(t, 1000, ws.ReceivedCloseStatus())
+		})
+	}
+}
+
 // rawFrame is a decoded RFC 6455 frame captured off the wire.
 type rawFrame struct {
 	fin     bool

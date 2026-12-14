@@ -230,3 +230,58 @@ func asSlice(t *testing.T, value any) []any {
 	require.Truef(t, ok, "expected []any, got %T", value)
 	return result
 }
+
+// closeStatusServer echoes every data frame (answering pings as it reads) and reports the
+// close status the client's disconnect carried: 1000 for a completed closing handshake, -1
+// for a connection dropped without a Close frame.
+type closeStatusServer struct {
+	wsURL     *url.URL
+	connected <-chan struct{}
+	status    <-chan int
+}
+
+// newCloseStatusServer starts a closeStatusServer for a single connection; it is torn down via
+// t.Cleanup.
+func newCloseStatusServer(t *testing.T) closeStatusServer {
+	t.Helper()
+
+	connected := make(chan struct{})
+	status := make(chan int, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		close(connected)
+		for {
+			typ, data, err := conn.Read(r.Context())
+			if err != nil {
+				status <- int(websocket.CloseStatus(err))
+				return
+			}
+			if err := conn.Write(r.Context(), typ, data); err != nil {
+				status <- int(websocket.CloseStatus(err))
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	wsURL, err := url.Parse("ws" + strings.TrimPrefix(server.URL, "http"))
+	require.NoError(t, err)
+	return closeStatusServer{wsURL: wsURL, connected: connected, status: status}
+}
+
+// waitStatus returns the close status the server observed, failing the test if the client
+// never disconnects.
+func (s closeStatusServer) waitStatus(t *testing.T) int {
+	t.Helper()
+	select {
+	case code := <-s.status:
+		return code
+	case <-time.After(5 * time.Second):
+		t.Fatal("close status server: client never disconnected")
+		return 0
+	}
+}
