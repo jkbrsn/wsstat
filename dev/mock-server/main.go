@@ -308,9 +308,11 @@ func pushBehavior(r *http.Request, conn *websocket.Conn) {
 // ?rate sets notifications per second (default 1). Serves the stream
 // subcommand, --once, --summary-interval, and --buffer.
 func streamBehavior(r *http.Request, conn *websocket.Conn) {
-	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx, cancel := context.WithCancel(context.Background())
+	// Deferred first so it runs after the close handshake: canceling ctx earlier aborts
+	// the reader goroutine's Read, which tears the connection down without a close frame.
 	defer cancel()
+	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	// Realistic subscription model: stream only starts after the client's first
 	// frame. wsstat sends nothing for a bare `stream` (empty payload), so the
