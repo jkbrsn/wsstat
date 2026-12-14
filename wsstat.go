@@ -840,19 +840,31 @@ func (ws *WSStat) PingPongContext(ctx context.Context) error {
 		return ErrConnectionNotEstablished
 	}
 
-	pingCtx, cancel := context.WithTimeout(ctx, ws.timeout)
-	defer cancel()
-	stop := context.AfterFunc(ws.ctx, cancel)
-	defer stop()
-
+	// coder drops the connection when the context of an in-flight write ends, so the ping
+	// runs under the read timeout alone and ctx and the connection's context only cut the
+	// wait short: a cancel landing mid-write would otherwise cost the closing handshake. An
+	// abandoned ping ends at its pong, the timeout, or teardown's close.
+	pingCtx, cancel := context.WithTimeout(context.Background(), ws.timeout)
+	done := make(chan error, 1)
 	// Record both ends only once the round-trip completed. A ping whose pong never arrives
 	// records no timing at all, keeping the write/read ledgers pairable — an unbalanced
 	// ledger makes calculateResultLocked zero MessageRTT and MessageCount for the rest of
 	// the connection's life. Popping the write on error is not an option: PingPong is not
 	// serialized against WriteMessage, so it could remove another goroutine's entry.
 	start := time.Now()
-	if err := conn.Ping(pingCtx); err != nil {
-		return err
+	go func() {
+		defer cancel()
+		done <- conn.Ping(pingCtx)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return fmt.Errorf("failed to wait for pong: %w", ctx.Err())
+	case <-ws.ctx.Done():
+		return fmt.Errorf("failed to wait for pong: %w", ws.ctx.Err())
 	}
 
 	ws.timings.mu.Lock()

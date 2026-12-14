@@ -64,43 +64,53 @@ func TestContextEndSendsNormalClosure(t *testing.T) {
 		require.NoError(t, c.Validate())
 		captureOutput(t, c, func() error { return c.StreamSubscription(ctx, u) })
 	}
-	ping := func(t *testing.T, ctx context.Context, u *url.URL) {
-		// One ping, then idle: the context ends while the connection is quiet, not
-		// mid-write (coder drops a connection whose in-flight write context ends).
-		c := &Client{mode: ModePing, interval: time.Second}
-		require.NoError(t, c.Validate())
-		captureOutput(t, c, func() error {
-			_, err := c.RunPing(ctx, u)
-			return err
-		})
+	ping := func(interval time.Duration) func(*testing.T, context.Context, *url.URL) {
+		return func(t *testing.T, ctx context.Context, u *url.URL) {
+			c := &Client{mode: ModePing, interval: interval}
+			require.NoError(t, c.Validate())
+			captureOutput(t, c, func() error {
+				_, err := c.RunPing(ctx, u)
+				return err
+			})
+		}
 	}
 	tests := []struct {
 		name     string
 		run      func(*testing.T, context.Context, *url.URL)
 		deadline bool
+		runs     int
 	}{
 		{name: "stream canceled", run: stream},
-		{name: "ping canceled", run: ping},
-		{name: "ping deadline", run: ping, deadline: true},
+		// One ping, then idle: the context ends on a quiet connection.
+		{name: "ping canceled idle", run: ping(time.Second)},
+		{name: "ping deadline", run: ping(time.Second), deadline: true},
+		// The cancel, 50ms after connect, lines up with the 10ms ticks, so it often lands
+		// while a ping is being written; coder drops a connection whose in-flight write
+		// context ends. Repeated to make that overlap near-certain.
+		{name: "ping canceled mid-ping", run: ping(10 * time.Millisecond), runs: 5},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newCloseStatusServer(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.deadline {
-				ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
-				defer cancel()
-			} else {
-				go func() {
-					<-server.connected
-					time.Sleep(50 * time.Millisecond) // let the client finish its dial
-					cancel()
-				}()
-			}
+			for i := range max(tc.runs, 1) {
+				server := newCloseStatusServer(t)
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if tc.deadline {
+					ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
+				} else {
+					ctx, cancel = context.WithCancel(t.Context())
+					go func() {
+						<-server.connected
+						time.Sleep(50 * time.Millisecond) // let the client finish its dial
+						cancel()
+					}()
+				}
 
-			tc.run(t, ctx, server.wsURL)
-			assert.Equal(t, int(websocket.StatusNormalClosure), server.waitStatus(t))
+				tc.run(t, ctx, server.wsURL)
+				cancel()
+				assert.Equal(t, int(websocket.StatusNormalClosure), server.waitStatus(t),
+					"run %d", i)
+			}
 		})
 	}
 }
