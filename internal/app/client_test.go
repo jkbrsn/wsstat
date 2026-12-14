@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,4 +53,54 @@ func TestHandleConnectionError(t *testing.T) {
 	genErr := errors.New("something went wrong")
 	msg2 := handleConnectionError(genErr, "ws://example.com").Error()
 	assert.NotContains(t, msg2, "secure WebSocket connection")
+}
+
+// TestContextEndSendsNormalClosure pins that a stream or ping run ended by its context (Ctrl-C,
+// or ping's --deadline) still closes with the closing handshake: the server must see a normal
+// closure, not a connection dropped without a Close frame.
+func TestContextEndSendsNormalClosure(t *testing.T) {
+	stream := func(t *testing.T, ctx context.Context, u *url.URL) {
+		c := &Client{mode: ModeStream, textMessages: []string{"start"}, quiet: true}
+		require.NoError(t, c.Validate())
+		captureOutput(t, c, func() error { return c.StreamSubscription(ctx, u) })
+	}
+	ping := func(t *testing.T, ctx context.Context, u *url.URL) {
+		// One ping, then idle: the context ends while the connection is quiet, not
+		// mid-write (coder drops a connection whose in-flight write context ends).
+		c := &Client{mode: ModePing, interval: time.Second}
+		require.NoError(t, c.Validate())
+		captureOutput(t, c, func() error {
+			_, err := c.RunPing(ctx, u)
+			return err
+		})
+	}
+	tests := []struct {
+		name     string
+		run      func(*testing.T, context.Context, *url.URL)
+		deadline bool
+	}{
+		{name: "stream canceled", run: stream},
+		{name: "ping canceled", run: ping},
+		{name: "ping deadline", run: ping, deadline: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newCloseStatusServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.deadline {
+				ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
+				defer cancel()
+			} else {
+				go func() {
+					<-server.connected
+					time.Sleep(50 * time.Millisecond) // let the client finish its dial
+					cancel()
+				}()
+			}
+
+			tc.run(t, ctx, server.wsURL)
+			assert.Equal(t, int(websocket.StatusNormalClosure), server.waitStatus(t))
+		})
+	}
 }
