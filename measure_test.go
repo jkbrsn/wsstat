@@ -46,6 +46,18 @@ func TestMeasurePingNegativeCount(t *testing.T) {
 	assert.Nil(t, result)
 }
 
+// TestMeasureTextWriteFailure pins that a write timing out against a peer that never reads is
+// reported as the write failure, not as the read pump's follow-on error on the dead connection.
+func TestMeasureTextWriteFailure(t *testing.T) {
+	target := stallingServer(t)
+	for i := range 3 {
+		_, _, err := MeasureText(t.Context(), target, []string{strings.Repeat("a", 32<<20)},
+			WithTimeout(200*time.Millisecond), WithUnboundedReads())
+		require.ErrorIs(t, err, context.DeadlineExceeded, "iteration %d", i)
+		assert.ErrorContains(t, err, "write", "iteration %d", i)
+	}
+}
+
 func TestMeasureTextCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
