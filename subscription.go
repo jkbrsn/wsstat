@@ -15,12 +15,16 @@ const (
 	subscriptionIDPrefix = "subscription-"
 )
 
+// errSubscribeDeadline is the cancel cause of a subscription whose Subscribe ctx hit its
+// deadline. It is private so a cause inherited from the dial ctx cannot be mistaken for it.
+var errSubscribeDeadline = fmt.Errorf("wsstat: subscribe context: %w", context.DeadlineExceeded)
+
 // Subscription captures a long-lived stream registered through Subscribe.
 // Counters are updated atomically by the WSStat instance.
 type Subscription struct {
 	ID string
 
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 	done     <-chan struct{}
 	messages *uint64
 	bytes    *uint64
@@ -65,7 +69,8 @@ type SubscriptionOptions struct {
 // SubscriptionStats snapshots per-subscription metrics for reporting through Result.
 // Error is the error that ended the subscription; it is nil when the subscription ended
 // through Cancel, cancellation of its context, or the caller's Close or CloseWith on the
-// WSStat. A connection failure or a server-initiated close keeps its error.
+// WSStat. A deadline on the Subscribe or DialContext context reports
+// context.DeadlineExceeded; a connection failure or a server-initiated close keeps its error.
 type SubscriptionStats struct {
 	FirstEvent   time.Duration
 	LastEvent    time.Duration
@@ -93,7 +98,7 @@ type subscriptionState struct {
 	id string
 
 	ctx       context.Context
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 	stopWatch func() bool // unregisters the caller-context watch; nil without one
 	done      chan struct{}
 	mu        sync.Mutex
@@ -126,7 +131,7 @@ func (s *Subscription) Cancel() {
 	if s == nil || s.cancel == nil {
 		return
 	}
-	s.cancel()
+	s.cancel(nil)
 }
 
 // Unsubscribe is an alias for Cancel and preserves semantic clarity for callers.
@@ -197,7 +202,7 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 		bufferSize = ws.defaultSubscriptionBuffer
 	}
 
-	combinedCtx, cancel := context.WithCancel(ws.ctx)
+	combinedCtx, cancel := context.WithCancelCause(ws.ctx)
 
 	state := &subscriptionState{
 		matcher: opts.matcher,
@@ -217,17 +222,23 @@ func (ws *WSStat) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Sub
 	// running behind it.
 	sub, err := ws.registerSubscription(state)
 	if err != nil {
-		cancel()
+		cancel(nil)
 		return nil, err
 	}
 
-	// Ensure caller-provided context cancels the subscription if terminated early. The stop
-	// func is installed under mu so finalize either sees it or has already run, in which case
-	// there is nothing left to watch.
+	// Ensure caller-provided context cancels the subscription if terminated early, marking a
+	// deadline in the cause so it is reported. The stop func is installed under mu so
+	// finalize either sees it or has already run, in which case there is nothing left to watch.
 	if ctx != nil {
 		state.mu.Lock()
 		if !state.closed {
-			state.stopWatch = context.AfterFunc(ctx, cancel)
+			state.stopWatch = context.AfterFunc(ctx, func() {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					cancel(errSubscribeDeadline)
+					return
+				}
+				cancel(nil)
+			})
 		}
 		state.mu.Unlock()
 	}
@@ -475,13 +486,14 @@ func (ws *WSStat) watchSubscription(state *subscriptionState) {
 }
 
 // ctxEndErr is the final error for a subscription whose context ended: nil for a cancel (the
-// caller's Cancel, Close or context), the context's error otherwise (a dial deadline).
+// caller's Cancel, Close or context), context.DeadlineExceeded for a deadline on the dial or
+// Subscribe context.
 func ctxEndErr(ctx context.Context) error {
-	err := ctx.Err()
-	if errors.Is(err, context.Canceled) {
-		return nil
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
+		errors.Is(context.Cause(ctx), errSubscribeDeadline) {
+		return context.DeadlineExceeded
 	}
-	return err
+	return nil
 }
 
 // registerSubscription registers a subscription, or reports ErrSubscriptionConflict when the
@@ -576,7 +588,7 @@ func (ws *WSStat) finalizeSubscription(state *subscriptionState, finalErr error)
 		close(buffer)
 	}
 	if state.cancel != nil {
-		state.cancel()
+		state.cancel(nil)
 	}
 	subStats := SubscriptionStats{
 		FirstEvent:       ws.durationSinceDial(metricsCopy.firstEvent),

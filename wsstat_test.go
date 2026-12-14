@@ -346,7 +346,15 @@ func TestDialContextSingleUse(t *testing.T) {
 		badTarget, err := url.Parse("ws://127.0.0.1:1")
 		require.NoError(t, err)
 		require.Error(t, ws.DialContext(t.Context(), badTarget, http.Header{}))
-		assert.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		// The failed dial releases its child of the caller's ctx instead of keeping it
+		// attached until a retry or Close.
+		select {
+		case <-ws.ctx.Done():
+		default:
+			t.Fatal("failed dial left its connection context live")
+		}
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		assert.NoError(t, ws.ctx.Err())
 	})
 }
 
@@ -773,7 +781,7 @@ func TestDialContextNilContext(t *testing.T) {
 	//nolint:staticcheck // passing nil to verify the guard returns an error, not a panic
 	err := ws.DialContext(nil, echoServerAddrWs, nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "nil context")
+	assert.EqualError(t, err, "wsstat: nil context")
 }
 
 func TestReadMessageDoesNotMaskCloseError(t *testing.T) {
@@ -999,6 +1007,74 @@ func TestSubscriptionEndsOnContextCancel(t *testing.T) {
 	}
 	stats := ws.ExtractResult().Subscriptions[sub.ID]
 	assert.NoError(t, stats.Error)
+}
+
+// TestSubscriptionContextEndError pins how the end of the Subscribe ctx is reported: a
+// deadline keeps context.DeadlineExceeded, like a dial deadline, while a cancel (of the ctx or
+// through Subscription.Cancel) is a clean end with a nil Error.
+func TestSubscriptionContextEndError(t *testing.T) {
+	tests := []struct {
+		name string
+		end  func(sub *Subscription, cancel context.CancelFunc)
+		want error
+	}{
+		{
+			name: "deadline",
+			end:  func(*Subscription, context.CancelFunc) {},
+			want: context.DeadlineExceeded,
+		},
+		{name: "ctx cancel", end: func(_ *Subscription, cancel context.CancelFunc) { cancel() }},
+		{name: "sub cancel", end: func(sub *Subscription, _ context.CancelFunc) { sub.Cancel() }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := New()
+			defer ws.Close()
+			require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+
+			timeout := time.Hour
+			if tc.want != nil {
+				timeout = 50 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			sub, err := ws.Subscribe(ctx, SubscriptionOptions{})
+			require.NoError(t, err)
+
+			tc.end(sub, cancel)
+			select {
+			case <-sub.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("subscription did not end")
+			}
+			stats := ws.ExtractResult().Subscriptions[sub.ID]
+			if tc.want == nil {
+				assert.NoError(t, stats.Error)
+				return
+			}
+			assert.ErrorIs(t, stats.Error, tc.want)
+		})
+	}
+}
+
+// TestSubscriptionDialCancelCauseReportsNilError pins that a cancel of the dial ctx reports nil
+// even when its cause is context.DeadlineExceeded: only a deadline (of the dial or Subscribe
+// ctx) reports one.
+func TestSubscriptionDialCancelCauseReportsNilError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(ctx, echoServerAddrWs, http.Header{}))
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+
+	cancel(context.DeadlineExceeded)
+	select {
+	case <-sub.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription did not end")
+	}
+	assert.NoError(t, ws.ExtractResult().Subscriptions[sub.ID].Error)
 }
 
 // TestSubscriptionInternalTeardownReportsError verifies that only a caller's Close masks the
