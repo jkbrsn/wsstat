@@ -242,7 +242,8 @@ func (c *Client) checkOptions(extra ...wsstat.Option) []wsstat.Option {
 // RunCheck executes the Tier 1 observational RFC 6455 catalog sequentially and always returns a
 // full report. A failed handshake on the first connection fails the dependent checks and skips
 // the rest of the run rather than storming an unreachable endpoint. The error return is reserved
-// for runtime failures the caller must surface as a non-zero exit (a malformed header); check
+// for runtime failures the caller must surface as a non-zero exit (such as a dial failure, or a
+// header list parseHeaders rejects, which the CLI already blocks at flag parse time); check
 // verdicts live in the report.
 func (c *Client) RunCheck(ctx context.Context, target *url.URL) (*CheckReport, error) {
 	header, err := parseHeaders(c.headers)

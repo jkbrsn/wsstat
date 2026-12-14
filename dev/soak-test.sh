@@ -43,7 +43,7 @@ section() { printf "\n--- %s\n" "$1"; }
 
 # _run CMD...  -> sets RC, leaves stdout in $OUTF and stderr in $ERRF.
 _run() { "$@" >"$OUTF" 2>"$ERRF"; RC=$?; }
-errtail() { tail -n1 "$ERRF" 2>/dev/null; }
+errtail() { grep -m1 '^Error:' "$ERRF" 2>/dev/null || tail -n1 "$ERRF" 2>/dev/null; }
 
 # --- assertions -------------------------------------------------------------
 # ok NAME -- CMD...                 expect exit 0

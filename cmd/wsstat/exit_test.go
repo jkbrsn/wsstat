@@ -79,6 +79,8 @@ func TestExitCodes(t *testing.T) {
 				"Run 'wsstat measure -h' for usage.\n", ""},
 		{"validation error", []string{"-c", "0", echo}, exitUsage,
 			"Error: count must be greater than 0\n", ""},
+		{"validation error under json", []string{"-o", "json", "-c", "0", echo}, exitUsage,
+			"Error: count must be greater than 0\n", ""},
 		{"negative ping deadline", []string{"ping", "-w", "-1s", echo}, exitUsage,
 			"Error: --deadline must be zero or greater\n", ""},
 		{"zero ping deadline", []string{"ping", "-c", "1", "-w", "0", "-q", echo}, 0, "", ""},
@@ -94,9 +96,11 @@ func TestExitCodes(t *testing.T) {
 			t.Parallel()
 			code, stdout, stderr := runBinary(t, tc.args...)
 			assert.Equal(t, tc.code, code, "stderr: %s", stderr)
+			if code == exitUsage {
+				assert.Empty(t, stdout, "usage errors stay off stdout")
+			}
 			if tc.stderr != "" {
 				assert.Equal(t, tc.stderr, stderr)
-				assert.Empty(t, stdout, "usage errors stay off stdout")
 			}
 			if tc.stdout != "" {
 				assert.Contains(t, stdout, tc.stdout)
