@@ -32,10 +32,12 @@ for f in .github/workflows/*.yml; do
   done < <(sed -nE "s/^[[:space:]]*GO_VERSION:[[:space:]]*[\"']?([^\"'[:space:]#]*).*\$/\1/p" "$f")
 done
 
-# One Go tarball per snap platform; check each, and require both amd64 and arm64.
+# One Go tarball and checksum per snap platform; require both amd64 and arm64.
 for arch in amd64 arm64; do
   grep -q "go\.dev/dl/go[0-9.]*\.linux-$arch\.tar\.gz" snap/snapcraft.yaml || \
     { echo "::error::snapcraft.yaml: no linux-$arch Go tarball"; fail=1; }
+  grep -qE "on $arch: sha256/[0-9a-f]{64}" snap/snapcraft.yaml || \
+    { echo "::error::snapcraft.yaml: no linux-$arch Go tarball sha256 source-checksum"; fail=1; }
 done
 while read -r line; do
   check "snapcraft.yaml go tarball (${line#* })" "${line%% *}"
