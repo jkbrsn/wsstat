@@ -779,7 +779,9 @@ func (ws *WSStat) enqueueWrite(messageType int, data []byte) bool {
 	}
 }
 
-// WriteMessage sends a message through the WebSocket connection.
+// WriteMessage sends a message through the WebSocket connection. DialContext must have
+// succeeded first: an earlier call queues the frame and counts the wait for the dial in its
+// round-trip time, and blocks while the queue is full (at once with WithBufferSize(0)).
 // Sets time: MessageWrites. A message dropped because the connection is closing
 // records no timing, keeping the write/read ledgers pairable.
 func (ws *WSStat) WriteMessage(messageType int, data []byte) {
@@ -792,7 +794,8 @@ func (ws *WSStat) WriteMessage(messageType int, data []byte) {
 	ws.timings.mu.Unlock()
 }
 
-// WriteMessageJSON sends a message through the WebSocket connection.
+// WriteMessageJSON sends a message through the WebSocket connection. Like WriteMessage, it
+// requires a successful DialContext first.
 // Sets time: MessageWrites. A message dropped because the connection is closing
 // (or one that fails to marshal) records no timing, keeping the write/read
 // ledgers pairable.
@@ -987,6 +990,8 @@ func decodeRead(_ int, data []byte, readErr error) (any, error) {
 }
 
 // ReadMessageJSON reads a message from the WebSocket connection and measures the round-trip time.
+// Numbers decode as float64, which loses precision beyond 2^53. For exact numbers, use
+// ReadMessage and decode the data yourself.
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessageJSON() (any, error) {
 	return decodeRead(ws.ReadMessage())
@@ -1056,8 +1061,8 @@ const (
 )
 
 // validCloseCode reports whether code is a close status that may be sent on the wire. Mirrors
-// coder/websocket's internal validation, leaving 1000-1011 (minus the local-only codes) and
-// the 3000-4999 application range.
+// coder/websocket's internal validation, leaving 1000-1003, 1007-1014 and the 3000-4999
+// application range.
 func validCloseCode(code int) bool {
 	c := websocket.StatusCode(code)
 	switch c {
@@ -1079,7 +1084,7 @@ type closeFrame struct {
 
 // CloseWith closes the connection sending a chosen close code and reason in the RFC 6455
 // closing handshake, instead of Close's default StatusNormalClosure (1000) with an empty
-// reason. code must be a sendable close status (1000-1003, 1007-1011, or 3000-4999) and
+// reason. code must be a sendable close status (1000-1003, 1007-1014, or 3000-4999) and
 // reason valid UTF-8 (RFC 6455 §5.5.1) of at most 123 bytes (the control-frame payload limit
 // minus the 2-byte code); an invalid code or reason returns an error without closing. Returns
 // ErrClosed if the connection is already closing. Otherwise teardown proceeds exactly as
