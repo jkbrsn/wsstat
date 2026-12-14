@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `stream` text summaries show a server-initiated normal or going-away close as `Closed: 1000 (normal)` / `Closed: 1001 (going away)`, with the peer's close reason when it sent one, instead of an `Error:` line.
+- JSON payloads are no longer altered in text output, `-o json`, `-o raw --rpc-method` and `--file`: integers beyond float64 precision keep all their digits, `<`, `>` and `&` are no longer written as `\u003c`-style escapes (nor in other JSON records, such as `check` details), and object keys keep the server's order instead of being sorted.
 - When a host resolves to several addresses, the dial timeout is now shared across them instead of each attempt getting the full timeout, so an unreachable first address no longer consumes the whole budget before a working one is tried. The `tcp` timing (`tcp_connection` in JSON, `Result.TCPConnection` in the library) now times only the attempt that connected; the cumulative `TCPConnected` still includes the failed ones.
 - `stream -o json` exits 1 when writing a subscription summary fails, instead of exiting 0 with a truncated stream.
 - Text output exits 1 when writing to stdout fails (for example a full disk), as JSON and raw output already did, instead of exiting 0 with truncated output.

@@ -290,9 +290,8 @@ Output is split across three orthogonal axes:
   `raw` writes payload bytes verbatim with nothing added — no
   label, color, or trailing newline, so frames stay binary-safe and stream frames
   concatenate undelimited (use `-o json` when you need a delimiter). In measure
-  mode `raw` requires `--text` or `--rpc-method`; with `--rpc-method` the response
-  frame is decoded before output, so `raw` emits compact JSON rather than
-  byte-for-byte wire content.
+  mode `raw` requires `--text` or `--rpc-method`; with `--rpc-method` `raw` emits
+  the response frame as compact JSON rather than byte-for-byte wire content.
 - `--body auto|compact` — human body rendering (text output only). `auto`
   pretty-prints; `compact` puts each message on one line.
 - `--clip` — clips each rendered line to the terminal width with a trailing `...`

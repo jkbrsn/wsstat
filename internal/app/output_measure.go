@@ -127,9 +127,8 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 // write error so a failed stdout write propagates as a non-zero exit.
 // Output depends on the configured output contract:
 //   - json: structured JSON envelope with schema_version
-//   - raw: payload bytes verbatim, no label/color/newline (structured JSON-RPC
-//     responses are re-marshaled compactly, since the original frame bytes are
-//     decoded before reaching this layer)
+//   - raw: payload bytes verbatim, no label/color/newline (--rpc-method
+//     responses arrive compacted, see measureJSON)
 //   - text: "Response:" label; any JSON body (JSON-RPC or plain) rendered per
 //     --body (auto pretty, compact one-line), non-JSON printed as-is
 //
@@ -179,17 +178,11 @@ func (c *Client) PrintResponse(result *MeasurementResult) error {
 	}
 	switch v := response.(type) {
 	case map[string]any:
-		if _, isJSON := v["jsonrpc"]; isJSON || c.rpcMethod != "" {
-			responseJSON, merr := json.Marshal(v)
-			if merr != nil {
-				return fmt.Errorf("failed to marshal response: %w", merr)
-			}
-			emit(renderBody(responseJSON, string(responseJSON)))
-		} else {
-			emit(fmt.Sprintf("%v", v))
+		responseJSON, merr := marshalJSON(v)
+		if merr != nil {
+			return fmt.Errorf("failed to marshal response: %w", merr)
 		}
-	case []any:
-		emit(fmt.Sprintf("%v", v))
+		emit(renderBody(responseJSON, string(responseJSON)))
 	case []byte:
 		emit(renderBody(v, string(v)))
 	case string:
@@ -215,7 +208,7 @@ func (c *Client) RecordResponse(result *MeasurementResult) error {
 }
 
 // rawResponseBytes renders a measured response as verbatim bytes for the raw
-// output contract. Structured (JSON-RPC) responses are marshaled compactly.
+// output contract. Structured (decoded JSON-RPC) responses are marshaled compactly.
 func rawResponseBytes(v any) []byte {
 	switch r := v.(type) {
 	case []byte:
@@ -225,7 +218,7 @@ func rawResponseBytes(v any) []byte {
 	case json.RawMessage:
 		return []byte(r)
 	default:
-		if b, err := json.Marshal(r); err == nil {
+		if b, err := marshalJSON(r); err == nil {
 			return b
 		}
 		return fmt.Appendf(nil, "%v", r)

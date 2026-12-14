@@ -194,8 +194,14 @@ func echoBehavior(r *http.Request, conn *websocket.Conn) {
 	}
 }
 
+// fidelityResult is the result for the "fidelity" method: a 20-digit integer
+// (beyond float64 precision) and HTML-ish text, both of which a client must
+// reproduce verbatim.
+const fidelityResult = `{"big":12345678901234567890,"h":"<b>&</b>"}`
+
 // jsonrpcBehavior replies with a JSON-RPC result echoing the request id, or a
-// -32700 parse error on malformed input. Serves -rpc-method.
+// -32700 parse error on malformed input. The "fidelity" method replies with
+// fidelityResult. Serves -rpc-method.
 func jsonrpcBehavior(_ *http.Request, conn *websocket.Conn) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx := context.Background()
@@ -206,9 +212,13 @@ func jsonrpcBehavior(_ *http.Request, conn *websocket.Conn) {
 		}
 		var req rpcRequest
 		var out []byte
-		if err := json.Unmarshal(data, &req); err != nil {
+		switch err := json.Unmarshal(data, &req); {
+		case err != nil:
 			out = []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`)
-		} else {
+		case req.Method == "fidelity":
+			out = fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":%s}`,
+				rawOrNull(req.ID), fidelityResult)
+		default:
 			out, _ = json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      rawOrNull(req.ID),
@@ -323,9 +333,11 @@ func pushBehavior(r *http.Request, conn *websocket.Conn) {
 // ?rate sets notifications per second (default 1). Serves the stream
 // subcommand, --once, --summary-interval, and --buffer.
 func streamBehavior(r *http.Request, conn *websocket.Conn) {
-	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx, cancel := context.WithCancel(context.Background())
+	// Deferred first so it runs after the close handshake: canceling ctx earlier aborts
+	// the reader goroutine's Read, which tears the connection down without a close frame.
 	defer cancel()
+	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	// Realistic subscription model: stream only starts after the client's first
 	// frame. wsstat sends nothing for a bare `stream` (empty payload), so the
