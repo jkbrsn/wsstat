@@ -636,8 +636,8 @@ func (ws *WSStat) writePump() {
 				return
 			}
 
-			// Start the timeout once writeMu is held: waiting out a WriteMessageFragmented must
-			// not spend it, or the write would enter coder with an ended context and be killed.
+			// Start the timeout once writeMu is held, so waiting out a WriteMessageFragmented
+			// does not spend it and the write does not enter coder with an expired context.
 			ws.writeMu.Lock()
 			writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
 			err := conn.Write(writeCtx, toCoderType(write.messageType), write.data)
