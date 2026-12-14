@@ -169,8 +169,9 @@ type WSStat struct {
 	// pump, so the code survives even when the buffered error read loses the delivery race
 	// with teardown. -1 until a close frame arrives (see ReceivedCloseStatus).
 	recvCloseStatus atomic.Int64
-	// closeEchoLost marks that the bounded read's timeout tore the connection down: coder
-	// kills the conn when the read context ends, and its Close masks the resulting
+	// closeEchoLost marks that the bounded read's timeout, or a write's context end, tore the
+	// connection down: coder kills the conn when a read or write context ends, and its Close
+	// masks the resulting
 	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
 	// recordCloseEcho must not fabricate an echo from it.
 	closeEchoLost atomic.Bool
@@ -178,8 +179,9 @@ type WSStat struct {
 	// what subscriptions report when the resulting teardown ends them; nil when the connection
 	// ended by cancellation (Close, or the dial context).
 	pumpErr atomic.Pointer[error]
-	// writeMu is held by the write pump across a write and the recording of its failure, so
-	// the read pump can wait out a write whose timeout closed the connection under it.
+	// writeMu is held across a write (the write pump's or WriteMessageFragmented's) and the
+	// recording of its failure, so the read pump and recordCloseEcho can wait out a write
+	// whose context end closed the connection under them.
 	writeMu sync.Mutex
 	// readFailed is closed once the read pump has recorded the error that ended its reads.
 	readFailed chan struct{}
@@ -516,10 +518,25 @@ func (ws *WSStat) recordCloseEcho(sent websocket.StatusCode, err error) {
 		ws.recordCloseStatus(err)
 		return
 	}
-	if ws.closeEchoLost.Load() {
+	// Wait out an in-flight write, whose context end may have killed the conn under the
+	// handshake, so its closeEchoLost lands first. Close has returned, so the conn is shut
+	// and any such write returns promptly.
+	ws.writeMu.Lock()
+	lost := ws.closeEchoLost.Load()
+	ws.writeMu.Unlock()
+	if lost {
 		return
 	}
 	ws.recvCloseStatus.CompareAndSwap(-1, int64(sent))
+}
+
+// noteWriteEnd flags the close echo lost when a write ended by its context (a cancel or its
+// timeout): coder kills the connection when a write's context ends, so the closing handshake
+// then runs on a dead conn. Call it under writeMu, which recordCloseEcho waits out.
+func (ws *WSStat) noteWriteEnd(err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		ws.closeEchoLost.Store(true)
+	}
 }
 
 // readFrame reads one frame, bounding the read with the dial/read timeout only when no
@@ -618,6 +635,7 @@ func (ws *WSStat) writePump() {
 			ws.writeMu.Lock()
 			err := conn.Write(writeCtx, toCoderType(write.messageType), write.data)
 			cancel()
+			ws.noteWriteEnd(err)
 			// A write failing with net.ErrClosed lost its connection to something else (the read
 			// bound's cancel, a teardown): that is fallout, not the cause. The write's own
 			// timeout surfaces as its context error.
@@ -816,7 +834,7 @@ func (ws *WSStat) WriteMessageJSON(v any) {
 // preserve fragment boundaries. fragments must be non-empty. Returns ErrClosed or
 // ErrConnectionNotEstablished when the connection is unusable, and any transport error
 // otherwise. Records no message timing.
-func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) error {
+func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) (err error) {
 	if len(fragments) == 0 {
 		return errors.New("wsstat: no fragments to write")
 	}
@@ -830,6 +848,11 @@ func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) er
 
 	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
 	defer cancel()
+	// Hold writeMu like the write pump, so a write whose context end kills the connection
+	// flags it before the read pump or the close goroutine acts on the dead conn.
+	ws.writeMu.Lock()
+	defer ws.writeMu.Unlock()
+	defer func() { ws.noteWriteEnd(err) }()
 
 	w, err := conn.Writer(writeCtx, toCoderType(messageType))
 	if err != nil {
