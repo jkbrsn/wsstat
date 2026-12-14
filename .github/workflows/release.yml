@@ -15,12 +15,19 @@ on:
 permissions:
   contents: read
 
+# One release at a time; a second dispatch queues instead of racing on the tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   GO_VERSION: 1.27.5
 
 jobs:
   initialize:
     name: Initialize workflow
+    # Release only from main; every later job needs this one.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.get.outputs.version }}
