@@ -77,6 +77,17 @@ type subscriptionTestServer struct {
 	cleanup func()
 }
 
+// waitReady blocks until the client's first frame reaches the server, failing the test instead
+// of hanging when the client never connects.
+func (s subscriptionTestServer) waitReady(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription test server: client never connected")
+	}
+}
+
 // newSubscriptionTestServer creates a new subscription test server.
 func newSubscriptionTestServer(t *testing.T) subscriptionTestServer {
 	t.Helper()
