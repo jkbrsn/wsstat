@@ -58,6 +58,19 @@ func TestMeasureTextWriteFailure(t *testing.T) {
 	}
 }
 
+// TestMeasureTextReadBoundBeatsStalledWrite is the reverse case: under the default bounded
+// reads the read deadline fires first and closes the connection under the stalled write, so
+// the read timeout is the cause, not the write's closed-connection fallout.
+func TestMeasureTextReadBoundBeatsStalledWrite(t *testing.T) {
+	target := stallingServer(t)
+	for i := range 3 {
+		_, _, err := MeasureText(t.Context(), target, []string{strings.Repeat("a", 32<<20)},
+			WithTimeout(200*time.Millisecond))
+		require.ErrorIs(t, err, context.DeadlineExceeded, "iteration %d", i)
+		assert.NotContains(t, err.Error(), "use of closed network connection", "iteration %d", i)
+	}
+}
+
 func TestMeasureTextCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

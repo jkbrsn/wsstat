@@ -586,7 +586,10 @@ func (ws *WSStat) writePump() {
 			ws.writeMu.Lock()
 			err := conn.Write(writeCtx, toCoderType(write.messageType), write.data)
 			cancel()
-			if err != nil && ws.recordPumpErr(err) {
+			// A write failing with net.ErrClosed lost its connection to something else (the read
+			// bound's cancel, a teardown): that is fallout, not the cause. The write's own
+			// timeout surfaces as its context error.
+			if err != nil && !errors.Is(err, net.ErrClosed) && ws.recordPumpErr(err) {
 				// Report the failure while holding writeMu: the read pump may already be
 				// failing on the connection the write's timeout closed, and waits for this.
 				ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
