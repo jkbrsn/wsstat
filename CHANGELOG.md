@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or ends an unbounded run on anything other than a normal or going-away close; it used to exit 0. A run that received its `-c N` frames, or an unbounded stream closed normally, still exits 0.
+- `ping -w 0` is accepted and means no deadline, as the help says; only a negative `--deadline` is rejected.
+- Flag parse errors (an unknown flag, a malformed value) print one `Error:` line and a `Run 'wsstat <cmd> -h' for usage.` hint on stderr instead of the full usage text.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
 - (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
@@ -38,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text output exits 1 when writing to stdout fails (for example a full disk), as JSON and raw output already did, instead of exiting 0 with truncated output.
 - Ctrl-C and `ping --deadline` now end the connection with a WebSocket close frame (status 1000), so the server sees a normal closure instead of an abrupt disconnect (1006).
 - `stream --once -q` no longer prints a blank line before the event.
+- A header with an empty name (`-H ':v'`) is rejected as a usage error (exit 2) when flags are parsed, instead of failing at connect time with exit 1.
 - `stream -q --summary-interval` no longer prints a blank line at each interval.
 - `stream` against a peer that stops reading now reports the write that timed out as the subscription error and in the summary, instead of `failed to get reader: use of closed network connection`.
 - (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. A `PingPongContext` context that ends while the ping is being written no longer drops the connection either.
