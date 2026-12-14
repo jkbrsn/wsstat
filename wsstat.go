@@ -169,9 +169,10 @@ type WSStat struct {
 	// pump, so the code survives even when the buffered error read loses the delivery race
 	// with teardown. -1 until a close frame arrives (see ReceivedCloseStatus).
 	recvCloseStatus atomic.Int64
-	// closeEchoLost marks that the bounded read's timeout, or a write's context end (a
-	// message, ping, or coder's internal pong write), tore the connection down: coder kills
-	// the conn when a read or write context ends, and its Close masks the resulting
+	// closeEchoLost marks that a failed read (the bounded read's timeout, coder's internal
+	// pong write, any failure before teardown) or a write's context end (a message or ping)
+	// tore the connection down: coder kills the conn when a read or write context ends, and
+	// its Close masks the resulting
 	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
 	// recordCloseEcho must not fabricate an echo from it.
 	closeEchoLost atomic.Bool
@@ -187,6 +188,9 @@ type WSStat struct {
 	// ping's counterpart of writeMu for recordCloseEcho. It is separate so that a pong wait
 	// does not hold up message writes.
 	pingMu sync.RWMutex
+	// readMu is held by the read pump across a read and the flagging of what its failure
+	// reveals, the read side's counterpart of writeMu for recordCloseEcho.
+	readMu sync.Mutex
 	// readFailed is closed once the read pump has recorded the error that ended its reads.
 	readFailed chan struct{}
 }
@@ -419,9 +423,11 @@ func (ws *WSStat) readPump() {
 			return
 		}
 
-		read, deadlineHit := ws.readFrame(conn)
+		ws.readMu.Lock()
+		read := ws.readFrame(conn)
+		ws.readMu.Unlock()
 		if read.err != nil {
-			ws.handleReadError(read, deadlineHit)
+			ws.handleReadError(read)
 			return
 		}
 
@@ -443,22 +449,10 @@ func (ws *WSStat) readPump() {
 // always exits afterwards: a bounded read that timed out has already lost the connection
 // (coder tears the conn down when the read context ends), so retrying would only replace the
 // timeout with the net.ErrClosed the next read is guaranteed to return.
-//
-//revive:disable-next-line:flag-parameter deadlineHit is read-outcome data, not a caller toggle
-func (ws *WSStat) handleReadError(read *wsRead, deadlineHit bool) {
+func (ws *WSStat) handleReadError(read *wsRead) {
 	// Capture the peer's close status here, before the buffered error read can lose
 	// its delivery race with teardown, so ReceivedCloseStatus stays reliable.
 	ws.recordCloseStatus(read.err)
-	if deadlineHit || errors.Is(read.err, context.DeadlineExceeded) {
-		// The bound's cancel killed the connection (coder tears the conn down when the
-		// read context ends), whether or not a close was in flight. So did a deadline
-		// error from inside Read: coder's own 5s timeout on a control frame, such as the
-		// pong it writes in reply to a ping, which kills the conn the same way when it
-		// ends mid-write. Any later Close runs its handshake on the dead conn and gets
-		// net.ErrClosed masked as nil, so a nil close error no longer implies an echo.
-		// Flag it before the close goroutine can record.
-		ws.closeEchoLost.Store(true)
-	}
 	if ws.recordReadErr(read.err) {
 		ws.dispatchIncoming(read)
 	} else {
@@ -524,12 +518,14 @@ func (ws *WSStat) recordCloseEcho(sent websocket.StatusCode, err error) {
 		ws.recordCloseStatus(err)
 		return
 	}
-	// Wait out an in-flight write or ping, whose context end may have killed the conn under
-	// the handshake, so its closeEchoLost lands first. Close has returned, so the conn is
-	// shut and any such write or ping returns promptly.
+	// Wait out an in-flight write, ping, or read, whose context end may have killed the conn
+	// under the handshake, so its closeEchoLost lands first. Close has returned, so the conn
+	// is shut and any such write, ping, or read returns promptly.
 	ws.writeMu.Lock()
 	ws.pingMu.Lock()
+	ws.readMu.Lock()
 	lost := ws.closeEchoLost.Load()
+	ws.readMu.Unlock()
 	ws.pingMu.Unlock()
 	ws.writeMu.Unlock()
 	if lost {
@@ -558,8 +554,7 @@ func (ws *WSStat) noteWriteEnd(writeCtx context.Context) {
 // idle by nature, so a per-read deadline would tear them down after a quiet interval; in those
 // modes the read blocks until the peer closes or teardown ends it. Reads run under readCtx,
 // never the dial context: when that context ends, the write pump starts teardown, whose closing
-// handshake needs the read side alive to receive the echo. deadlineHit reports that the bound
-// fired (a one-shot timeout) rather than a real transport error or context cancel.
+// handshake needs the read side alive to receive the echo. Call it under readMu.
 //
 // The bound is a manual timer rather than a context deadline: coder kills the whole connection
 // when the read context ends, and once Close has begun, the closing handshake owns the
@@ -570,7 +565,7 @@ func (ws *WSStat) noteWriteEnd(writeCtx context.Context) {
 // a bound armed then would otherwise kill the connection out from under a subscription that
 // registered while the read was already blocked. It stands down once ws.closed is set, leaving
 // closeGrace as the close-phase bound.
-func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
+func (ws *WSStat) readFrame(conn *websocket.Conn) *wsRead {
 	readCtx := ws.readCtx
 	var timedOut atomic.Bool
 	if !ws.unboundedReads && !ws.hasActiveSubscriptions() && !ws.closed.Load() {
@@ -587,15 +582,24 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 		defer timer.Stop()
 	}
 	coderType, p, err := conn.Read(readCtx)
-	deadlineHit := timedOut.Load() && ws.ctx.Err() == nil
-	if deadlineHit && errors.Is(err, context.Canceled) {
+	if err != nil && (timedOut.Load() || !ws.closed.Load() ||
+		errors.Is(err, context.DeadlineExceeded)) {
+		// The read lost the connection under any later closing handshake: the bound's
+		// cancel or coder's own 5s timeout on a control frame it handles inside Read (such
+		// as the pong it writes back to a ping) kills the conn, whether or not a close is
+		// in flight, and a read that failed before teardown began leaves the handshake a
+		// dead conn too. Close then gets net.ErrClosed masked as nil, which must not read as
+		// an echo; an echo the peer did send was read here and recorded by handleReadError.
+		ws.closeEchoLost.Store(true)
+	}
+	if timedOut.Load() && ws.ctx.Err() == nil && errors.Is(err, context.Canceled) {
 		// Restore the deadline identity the manual timer's cancel replaced (coder surfaces
 		// the read context's Err), so timeout errors keep their pre-timer shape for callers.
 		err = context.DeadlineExceeded
 	}
 	return &wsRead{
 		data: p, err: err, messageType: fromCoderType(coderType), at: time.Now(),
-	}, deadlineHit
+	}
 }
 
 // awaitReadCause is the write pump's wait after a write lost its connection to something else:
@@ -852,7 +856,9 @@ func (ws *WSStat) WriteMessageJSON(v any) {
 // run it on a connection dialed without compression, since permessage-deflate does not
 // preserve fragment boundaries. fragments must be non-empty. Returns ErrClosed or
 // ErrConnectionNotEstablished when the connection is unusable, and any transport error
-// otherwise. Records no message timing.
+// otherwise. Like a failed WriteMessage, a write that fails other than on an already-closed
+// connection (its timeout, say) ends the connection and is reported to active subscriptions
+// as its cause; it returns once teardown is done. Records no message timing.
 func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) error {
 	if len(fragments) == 0 {
 		return errors.New("wsstat: no fragments to write")
@@ -869,16 +875,30 @@ func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) er
 	// flags it before the read pump or the close goroutine acts on the dead conn. The timeout
 	// starts once it is held, so waiting out a pump write does not spend it.
 	ws.writeMu.Lock()
-	defer ws.writeMu.Unlock()
 	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
-	defer cancel()
 	err := writeFragments(writeCtx, conn, messageType, fragments)
 	ws.noteWriteEnd(writeCtx)
-	// As in the write pump: the write's own timeout is the cause that ends the connection,
-	// recorded under writeMu before the read pump's net.ErrClosed fallout can be; a
-	// net.ErrClosed here is itself fallout from something else closing the conn.
-	if err != nil && !errors.Is(err, net.ErrClosed) && ws.recordPumpErr(err) {
+	// As in the write pump, record the write's failure as the cause under writeMu, before the
+	// read pump's net.ErrClosed fallout can be. A net.ErrClosed is fallout from something else
+	// closing the conn, unless the write's own timeout had ended: coder's kill can surface as
+	// net.ErrClosed from the next fragment, so keep the deadline in the recorded cause.
+	failed := false
+	if err != nil && (!errors.Is(err, net.ErrClosed) || writeCtx.Err() != nil) {
+		if errors.Is(err, net.ErrClosed) {
+			err = fmt.Errorf("%w: %w", err, writeCtx.Err())
+		}
+		failed = ws.recordPumpErr(err)
+	}
+	if failed {
 		ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
+	}
+	cancel()
+	ws.writeMu.Unlock()
+	// The write pump tears down after a failed write; so does this, so the recorded cause never
+	// outlives the connection (a timeout spent waiting on coder's lock does not kill it). Never
+	// under writeMu, which the closing handshake's recordCloseEcho takes.
+	if failed {
+		ws.teardown()
 	}
 	return err
 }
@@ -995,9 +1015,11 @@ func CloseStatus(err error) int {
 // CloseWith, the peer's echoed status is captured here even though the buffered read error
 // carrying it can lose the delivery race with teardown. It errs toward -1: once a write's or
 // ping's context has ended by the time it returned (even if the frame went out whole, or a
-// ping only timed out waiting for its pong), or a control frame coder handles inside a read
-// (such as its pong reply) hit coder's own timeout, an echo read only by the closing handshake
-// is not reported.
+// ping only timed out waiting for its pong), a control frame coder handles inside a read (such
+// as its pong reply) hit coder's own timeout, or a read failed before the close began, an echo
+// read only by the closing handshake is not reported. A kill that coder reports only as a
+// closed connection while a close is already in progress (its own control-frame timeout firing
+// just as the frame went out) cannot be told apart from the close and is not caught.
 func (ws *WSStat) ReceivedCloseStatus() int {
 	return int(ws.recvCloseStatus.Load())
 }
