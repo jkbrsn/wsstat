@@ -46,13 +46,14 @@ Pick the endpoint that isolates the changed feature (`/echo`, `/jsonrpc`,
 ## Tear down
 
 Always stop the stack you started — a backgrounded `run.sh up` keeps blocking and
-holds ports 17080/17443 otherwise. Ctrl+C (SIGINT) is the clean teardown: it fires
-run.sh's trap, which runs `docker compose down`. From a non-interactive session,
-send it that signal — do **not** just `docker compose down`, which leaves the
-`run.sh` process orphaned:
+holds ports 17080/17443 otherwise. Send it SIGTERM, which fires run.sh's trap
+and runs `docker compose down`. Not SIGINT: a job backgrounded without job control
+(any non-interactive shell) ignores it. Do **not** just `docker compose down`
+either, which leaves the `run.sh` process orphaned:
 
 ```bash
-pkill -INT -f 'dev/run.sh up'    # Ctrl+C the mock; its trap tears the stack down
+# Run pkill on its own: it also matches a shell whose command line spells out the script path.
+pkill -TERM -f '[d]ev/run.sh up'  # or: kill <captured $!>
 # host-run mock instead? kill by port -- `go run .` compiles to /tmp/go-build…/exe/mock-server,
 # so a pkill on 'dev/mock-server' misses it:
 fuser -k 17080/tcp 17443/tcp
