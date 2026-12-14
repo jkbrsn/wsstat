@@ -37,6 +37,8 @@ done
 # rather than in the release's snap build. That needs network: required in CI, skipped
 # with a warning when offline locally.
 sums=$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' 2>/dev/null) || sums=""
+# A non-JSON body (proxy or captive-portal page) takes the same path as no response.
+jq -e 'type == "array"' <<<"$sums" >/dev/null 2>&1 || sums=""
 if [[ -z "$sums" ]]; then
   if [[ -n "${CI:-}" ]]; then
     echo "::error::could not fetch Go checksums from go.dev"; fail=1
@@ -47,7 +49,8 @@ fi
 for arch in amd64 arm64; do
   grep -q "go\.dev/dl/go[0-9.]*\.linux-$arch\.tar\.gz" snap/snapcraft.yaml || \
     { echo "::error::snapcraft.yaml: no linux-$arch Go tarball"; fail=1; }
-  got=$(sed -nE "s#^[[:space:]]*- on $arch: sha256/([0-9a-f]{64}).*#\1#p" snap/snapcraft.yaml)
+  got=$(sed -nE "s@^[[:space:]]*- on $arch: sha256/([0-9a-f]{64})[[:space:]]*(#.*)?\$@\1@p" \
+    snap/snapcraft.yaml)
   if [[ -z "$got" ]]; then
     echo "::error::snapcraft.yaml: no linux-$arch sha256 source-checksum"; fail=1; continue
   fi
