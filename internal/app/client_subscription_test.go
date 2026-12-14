@@ -710,6 +710,42 @@ func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
 	assert.Equal(t, "  a: 2 msgs, 10 bytes, 3 dropped\n  b: 1 msgs, 5 bytes\n", out.String())
 }
 
+// TestPrintSubscriptionStatsClose checks that a normal or going-away close renders as a clean
+// end, while other errors keep the error label.
+func TestPrintSubscriptionStatsClose(t *testing.T) {
+	t.Parallel()
+	closeErr := func(c websocket.StatusCode, reason string) error {
+		return fmt.Errorf("failed to get reader: %w", websocket.CloseError{Code: c, Reason: reason})
+	}
+	cases := []struct {
+		name string
+		err  error
+		flat string
+		row  string
+	}{
+		{"normal", closeErr(websocket.StatusNormalClosure, ""),
+			"  Closed: 1000 (normal)\n", "(closed: 1000 (normal))"},
+		{"going away with reason", closeErr(websocket.StatusGoingAway, "restarting"),
+			"  Closed: 1001 (going away): restarting\n", "(closed: 1001 (going away): restarting)"},
+		{"policy", closeErr(websocket.StatusPolicyViolation, ""),
+			"  Error: failed to get reader: ", "(error: failed to get reader: "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			subs := map[string]wsstat.SubscriptionStats{"a": {Error: tc.err}}
+			NewClient(WithStdout(&out)).printSubscriptionStats(subs)
+			assert.True(t, strings.HasPrefix(out.String(), tc.flat), out.String())
+
+			out.Reset()
+			subs["b"] = wsstat.SubscriptionStats{}
+			NewClient(WithStdout(&out)).printSubscriptionStats(subs)
+			assert.Contains(t, out.String(), "  a: 0 msgs, 0 bytes "+tc.row)
+		})
+	}
+}
+
 // TestStreamEndErr pins the stream end classification. Once the count is met the final error
 // is ignored: the loop's own Cancel races whatever the connection does next.
 func TestStreamEndErr(t *testing.T) {

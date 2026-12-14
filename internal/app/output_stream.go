@@ -1,11 +1,13 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jkbrsn/wsstat/v3"
 )
 
@@ -115,7 +117,7 @@ func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats
 				fmt.Fprintf(w, "  Dropped (buffer full): %d\n", stats.Dropped)
 			}
 			if stats.Error != nil {
-				fmt.Fprintf(w, "  Error: %v\n", stats.Error)
+				fmt.Fprintf(w, "  %s\n", endNote(stats.Error, "Error: ", "Closed: "))
 			}
 		}
 		return
@@ -135,8 +137,27 @@ func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats
 			fmt.Fprintf(w, ", %d dropped", stats.Dropped)
 		}
 		if stats.Error != nil {
-			fmt.Fprintf(w, " (error: %v)", stats.Error)
+			fmt.Fprintf(w, " (%s)", endNote(stats.Error, "error: ", "closed: "))
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+// endNote describes how a subscription ended: a normal or going-away close is a clean end,
+// shown with the peer's close reason when it sent one; anything else is an error.
+func endNote(err error, errPrefix, closePrefix string) string {
+	if !isNormalClose(err) {
+		return fmt.Sprintf("%s%v", errPrefix, err)
+	}
+	var ce websocket.CloseError
+	errors.As(err, &ce)
+	label := "normal"
+	if ce.Code == websocket.StatusGoingAway {
+		label = "going away"
+	}
+	note := fmt.Sprintf("%s%d (%s)", closePrefix, ce.Code, label)
+	if ce.Reason != "" {
+		note += ": " + ce.Reason
+	}
+	return note
 }
