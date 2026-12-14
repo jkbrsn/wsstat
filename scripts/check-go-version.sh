@@ -32,14 +32,32 @@ for f in .github/workflows/*.yml; do
   done < <(sed -nE "s/^[[:space:]]*GO_VERSION:[[:space:]]*[\"']?([^\"'[:space:]#]*).*\$/\1/p" "$f")
 done
 
-# One Go tarball and checksum per snap platform; require both amd64 and arm64.
+# One Go tarball and checksum per snap platform; require both amd64 and arm64. The hashes
+# are compared with go.dev's published ones, so a bump that leaves an old hash fails here
+# rather than in the release's snap build. That needs network: required in CI, skipped
+# with a warning when offline locally.
+sums=$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' 2>/dev/null) || sums=""
+if [[ -z "$sums" ]]; then
+  if [[ -n "${CI:-}" ]]; then
+    echo "::error::could not fetch Go checksums from go.dev"; fail=1
+  else
+    echo "warning: could not fetch Go checksums from go.dev; skipping the hash check" >&2
+  fi
+fi
 for arch in amd64 arm64; do
   grep -q "go\.dev/dl/go[0-9.]*\.linux-$arch\.tar\.gz" snap/snapcraft.yaml || \
     { echo "::error::snapcraft.yaml: no linux-$arch Go tarball"; fail=1; }
-  # The checksum line names its tarball, so a bump that leaves an old hash fails here.
-  grep -qE "on $arch: sha256/[0-9a-f]{64} # go$canon\.linux-$arch\.tar\.gz\$" \
-    snap/snapcraft.yaml || { echo "::error::snapcraft.yaml: no sha256 source-checksum" \
-    "tagged '# go$canon.linux-$arch.tar.gz'"; fail=1; }
+  got=$(sed -nE "s#^[[:space:]]*- on $arch: sha256/([0-9a-f]{64}).*#\1#p" snap/snapcraft.yaml)
+  if [[ -z "$got" ]]; then
+    echo "::error::snapcraft.yaml: no linux-$arch sha256 source-checksum"; fail=1; continue
+  fi
+  [[ -n "$sums" ]] || continue
+  file="go$canon.linux-$arch.tar.gz"
+  want=$(jq -r --arg f "$file" 'first(.[].files[] | select(.filename == $f) | .sha256) // ""' \
+    <<<"$sums")
+  [[ "$got" == "$want" ]] || \
+    { echo "::error::snapcraft.yaml: linux-$arch checksum '$got' != go.dev's for $file" \
+      "('${want:-not found}')"; fail=1; }
 done
 while read -r line; do
   check "snapcraft.yaml go tarball (${line#* })" "${line%% *}"

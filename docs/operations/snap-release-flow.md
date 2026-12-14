@@ -71,7 +71,7 @@ revisions of a release together so the channels stay in step across architecture
   architecture, each built natively. The `go-deps` part picks its Go tarball with
   `on <arch>` grammar (one URL and one `source-checksum` per architecture, the SHA-256
   from https://go.dev/dl/); `scripts/check-go-version.sh` checks every tarball against
-  go.mod's toolchain and requires each checksum line to name its tarball
-  (`# go<version>.linux-<arch>.tar.gz`), so a bump that leaves an old hash fails CI.
+  go.mod's toolchain and each checksum against go.dev's published hash, so a bump that
+  leaves an old hash fails CI.
   Adding an architecture means a new `platforms` entry, a new tarball and checksum line,
   and a new matrix leg in the `snap` job.
