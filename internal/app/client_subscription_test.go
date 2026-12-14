@@ -714,17 +714,21 @@ func TestPrintSubscriptionStatsDroppedRows(t *testing.T) {
 // end, while other errors keep the error label.
 func TestPrintSubscriptionStatsClose(t *testing.T) {
 	t.Parallel()
-	closeErr := func(c websocket.StatusCode) error {
-		return fmt.Errorf("failed to get reader: %w", websocket.CloseError{Code: c})
+	closeErr := func(c websocket.StatusCode, reason string) error {
+		return fmt.Errorf("failed to get reader: %w", websocket.CloseError{Code: c, Reason: reason})
 	}
 	cases := []struct {
 		name string
 		err  error
-		want string
+		flat string
+		row  string
 	}{
-		{"normal", closeErr(websocket.StatusNormalClosure), "  Closed: 1000 (normal)\n"},
-		{"going away", closeErr(websocket.StatusGoingAway), "  Closed: 1001 (going away)\n"},
-		{"policy", closeErr(websocket.StatusPolicyViolation), "  Error: failed to get reader: "},
+		{"normal", closeErr(websocket.StatusNormalClosure, ""),
+			"  Closed: 1000 (normal)\n", "(closed: 1000 (normal))"},
+		{"going away with reason", closeErr(websocket.StatusGoingAway, "restarting"),
+			"  Closed: 1001 (going away): restarting\n", "(closed: 1001 (going away): restarting)"},
+		{"policy", closeErr(websocket.StatusPolicyViolation, ""),
+			"  Error: failed to get reader: ", "(error: failed to get reader: "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -732,13 +736,12 @@ func TestPrintSubscriptionStatsClose(t *testing.T) {
 			var out bytes.Buffer
 			subs := map[string]wsstat.SubscriptionStats{"a": {Error: tc.err}}
 			NewClient(WithStdout(&out)).printSubscriptionStats(subs)
-			assert.True(t, strings.HasPrefix(out.String(), tc.want), out.String())
+			assert.True(t, strings.HasPrefix(out.String(), tc.flat), out.String())
 
 			out.Reset()
 			subs["b"] = wsstat.SubscriptionStats{}
 			NewClient(WithStdout(&out)).printSubscriptionStats(subs)
-			assert.NotContains(t, out.String(), "StatusNormalClosure")
-			assert.NotContains(t, out.String(), "StatusGoingAway")
+			assert.Contains(t, out.String(), "  a: 0 msgs, 0 bytes "+tc.row)
 		})
 	}
 }

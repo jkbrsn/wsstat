@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -143,14 +144,20 @@ func (c *Client) printSubscriptionStats(subs map[string]wsstat.SubscriptionStats
 }
 
 // endNote describes how a subscription ended: a normal or going-away close is a clean end,
-// anything else is an error.
+// shown with the peer's close reason when it sent one; anything else is an error.
 func endNote(err error, errPrefix, closePrefix string) string {
 	if !isNormalClose(err) {
 		return fmt.Sprintf("%s%v", errPrefix, err)
 	}
-	code := wsstat.CloseStatus(err)
-	if websocket.StatusCode(code) == websocket.StatusGoingAway {
-		return fmt.Sprintf("%s%d (going away)", closePrefix, code)
+	var ce websocket.CloseError
+	errors.As(err, &ce)
+	label := "normal"
+	if ce.Code == websocket.StatusGoingAway {
+		label = "going away"
 	}
-	return fmt.Sprintf("%s%d (normal)", closePrefix, code)
+	note := fmt.Sprintf("%s%d (%s)", closePrefix, ce.Code, label)
+	if ce.Reason != "" {
+		note += ": " + ce.Reason
+	}
+	return note
 }
