@@ -553,9 +553,14 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) (*wsRead, bool) {
 
 // writePump writes messages to the WebSocket connection.
 func (ws *WSStat) writePump() {
+	fallout := false
 	defer func() {
 		ws.wgPumps.Done()
-		ws.teardown()
+		// A write that lost its connection to something else leaves teardown to the read pump:
+		// it fails on the same closed connection and records the real cause first.
+		if !fallout {
+			ws.teardown()
+		}
 	}()
 
 	for {
@@ -597,6 +602,7 @@ func (ws *WSStat) writePump() {
 			ws.writeMu.Unlock()
 			if err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
+				fallout = errors.Is(err, net.ErrClosed)
 				return
 			}
 		}
