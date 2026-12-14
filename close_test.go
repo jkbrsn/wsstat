@@ -129,28 +129,46 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 }
 
 // TestCloseEchoNotFabricatedMidWrite pins the close-echo contract when a write is torn down
-// mid-frame. The peer reads 1 MiB and then stops, so a 64 MiB write cannot finish (it exceeds
-// any loopback socket buffering) and is in flight, deterministically, when its context ends:
-// by the dial context's cancel or by the write's own timeout. coder kills the connection when
-// a write's context ends, so the closing handshake runs on a dead conn and its masked
-// net.ErrClosed must not be read as a peer echo, at either write site.
+// mid-frame. coder kills the connection when a write's context ends, so the closing handshake
+// runs on a dead conn and its masked net.ErrClosed must not be read as a peer echo, at either
+// write site. In the stall cases the peer reads 1 MiB and then stops, so a 64 MiB write cannot
+// finish (it exceeds any loopback socket buffering) and is in flight, deterministically, when
+// its context ends: by the dial context's cancel or by the write's own timeout. In the flood
+// cases the peer keeps reading small messages, so the cancel can also land as a write returns
+// nil while coder's kill is already under way. The peer never echoes a close, so any status
+// but -1 is fabricated.
 func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	big := make([]byte, 64<<20)
+	small := make([]byte, 8<<10)
 	pump := func(ws *WSStat) { ws.WriteMessage(BinaryMessage, big) }
 	fragmented := func(ws *WSStat) { _ = ws.WriteMessageFragmented(BinaryMessage, [][]byte{big}) }
+	pumpFlood := func(ws *WSStat) {
+		for !ws.closed.Load() {
+			ws.WriteMessage(BinaryMessage, small)
+		}
+	}
+	frags := make([][]byte, 16)
+	for i := range frags {
+		frags[i] = small[:512]
+	}
+	fragmentedFlood := func(ws *WSStat) { floodFragmented(ws, frags) }
+	drain := func(r io.Reader) { _, _ = io.Copy(io.Discard, r) }
 	tests := []struct {
 		name     string
 		write    func(ws *WSStat)
+		then     func(r io.Reader) // the peer after its first 1 MiB; nil stalls
 		byCancel bool
 	}{
 		{name: "pump/cancel", write: pump, byCancel: true},
 		{name: "pump/timeout", write: pump},
+		{name: "pump/flood-cancel", write: pumpFlood, then: drain, byCancel: true},
 		{name: "fragmented/cancel", write: fragmented, byCancel: true},
 		{name: "fragmented/timeout", write: fragmented},
+		{name: "fragmented/flood-cancel", write: fragmentedFlood, then: drain, byCancel: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			target, stalled := stallingPeer(t, 1<<20)
+			target, stalled := stallingPeer(t, 1<<20, tc.then)
 			timeout := 5 * time.Second
 			if !tc.byCancel {
 				timeout = 200 * time.Millisecond
@@ -158,8 +176,10 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			// Unbounded reads keep the read bound out of it: only the write's context may end
-			// the connection.
-			ws := New(WithTimeout(timeout), WithUnboundedReads())
+			// the connection. A cancel between writes leaves it alive, and the handshake then
+			// waits out the grace for the echo that never comes.
+			ws := New(WithTimeout(timeout), WithCloseGrace(200*time.Millisecond),
+				WithUnboundedReads())
 			require.NoError(t, ws.DialContext(ctx, target, http.Header{}))
 			go tc.write(ws)
 
@@ -180,9 +200,19 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	}
 }
 
-// stallingPeer starts a raw WebSocket peer that completes the handshake, reads n bytes, signals
-// on the returned channel, and then holds the connection open without reading or echoing.
-func stallingPeer(t *testing.T, n int64) (*url.URL, <-chan struct{}) {
+// floodFragmented writes frags as fragmented messages until a write fails.
+func floodFragmented(ws *WSStat, frags [][]byte) {
+	for {
+		if err := ws.WriteMessageFragmented(BinaryMessage, frags); err != nil {
+			return
+		}
+	}
+}
+
+// stallingPeer starts a raw WebSocket peer that completes the handshake, reads n bytes, and
+// signals on the returned channel. It then runs then on the rest of the stream, or with then
+// nil holds the connection open without reading. It never echoes a close.
+func stallingPeer(t *testing.T, n int64, then func(r io.Reader)) (*url.URL, <-chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -206,6 +236,10 @@ func stallingPeer(t *testing.T, n int64) (*url.URL, <-chan struct{}) {
 			return
 		}
 		close(stalled)
+		if then != nil {
+			then(br)
+			return
+		}
 		<-done
 	}()
 	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}, stalled
