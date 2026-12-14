@@ -310,7 +310,7 @@ wsstat stream -o json --summary-interval 5s wss://example.org/stream
 wsstat stream --body compact --clip wss://example.org/stream
 ```
 
-`--body`, `--clip`, `-q`, `-v`, and `-vv` apply only to `-o text` and are
+`--body`, `--clip`, `--show-secrets`, `-q`, `-v`, and `-vv` apply only to `-o text` and are
 rejected under `-o json|raw`.
 
 #### Proxies

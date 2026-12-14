@@ -86,7 +86,7 @@ the feature warrants a fast gate):
 - **New mode / subcommand** -> mirror the per-mode `POSITIVE` block and the
   `cross-mode` `REJECT` block (a flag from one mode must error under the other,
   not be dropped).
-- **New output contract or changed rendering** (`internal/app/output.go`) ->
+- **New output contract or changed rendering** (`internal/app/output*.go`) ->
   update the `EFFECT` byte/shape assertions (`-o raw` bytes, `--body` shape,
   `--color` ANSI, `-o json` schema).
 - **New server behavior** -> only then touch `mock-server/main.go`. Endpoints map

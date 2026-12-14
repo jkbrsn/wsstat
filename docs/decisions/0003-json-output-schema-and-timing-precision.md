@@ -58,5 +58,5 @@ folded into `1.0`.
 
 - `internal/app/types.go` — record structs, `JSONSchemaVersion`
 - `internal/app/formatting.go` — `msFloat` / `msString` / `msPtr` (3-decimal rounding)
-- `internal/app/output.go`, `internal/app/subscription.go` — record builders
+- `internal/app/output_measure.go`, `internal/app/output_check.go`, `internal/app/output_ping.go`, `internal/app/ping.go`, `internal/app/subscription.go` — record builders
 - `docs/schema/wsstat-output-v1.schema.json`, `docs/schema/README.md`
