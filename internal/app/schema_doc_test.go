@@ -2,11 +2,15 @@ package app
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,11 +42,41 @@ func TestSchemaDocDrift(t *testing.T) {
 	// The record `type` discriminators the schema declares must match what the code emits.
 	got := recordTypeConsts(defs)
 	slices.Sort(got)
-	want := []string{
-		"check_report", "error", "ping_reply", "ping_summary", "response",
-		"subscription_error", "subscription_message", "subscription_summary", "timing",
+	assert.Equal(t, emittedRecordTypes(t), got,
+		"schema doc record types out of sync with emitted records")
+}
+
+// emittedRecordTypes collects the string literals assigned to a `Type:` field in the
+// package's non-test sources, which is how every NDJSON record sets its discriminator.
+func emittedRecordTypes(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		ast.Inspect(f, func(n ast.Node) bool {
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok {
+				return true
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			lit, isLit := kv.Value.(*ast.BasicLit)
+			if ok && isLit && key.Name == "Type" && lit.Kind == token.STRING {
+				v, err := strconv.Unquote(lit.Value)
+				require.NoError(t, err)
+				seen[v] = true
+			}
+			return true
+		})
 	}
-	assert.Equal(t, want, got, "schema doc record types out of sync with emitted records")
+	require.NotEmpty(t, seen, "no record types found in package sources")
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // TestSchemaDocFieldDrift pins the property sets of the nested objects that grow additively
