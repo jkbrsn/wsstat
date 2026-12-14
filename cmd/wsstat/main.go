@@ -260,6 +260,9 @@ func interruptContext() (context.Context, context.CancelFunc) {
 		case <-sigCh:
 			cancel()
 		case <-ctx.Done():
+			// The run ended without a signal: unregister, so the process (or a test binary
+			// running many commands) gets default signal handling back.
+			signal.Stop(sigCh)
 			return
 		}
 		<-sigCh
