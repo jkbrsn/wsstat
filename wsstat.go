@@ -569,7 +569,10 @@ func (ws *WSStat) writePump() {
 			cancel()
 			if err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
-				ws.recordPumpErr(err)
+				// As in the read pump, a write aborted by cancellation is not a pump failure.
+				if !errors.Is(ws.ctx.Err(), context.Canceled) {
+					ws.recordPumpErr(err)
+				}
 				return
 			}
 		}
