@@ -677,7 +677,7 @@ func (ws *WSStat) DialContext(
 	// A nil ctx would panic in context.WithCancel below; the Measure* contract promises a clean
 	// abort instead, and direct callers get the same guarantee.
 	if ctx == nil {
-		return errors.New("nil context")
+		return errors.New("wsstat: nil context")
 	}
 	// Close is permanent (closeOnce is consumed), so a redial would start pumps that
 	// nothing can ever cancel; a second dial on a live instance would orphan the first
@@ -718,7 +718,9 @@ func (ws *WSStat) DialContext(
 		CompressionMode: compression,
 	})
 	if err != nil {
-		// The pumps never started; allow the caller to retry on the same instance.
+		// The pumps never started; release the caller's ctx and allow a retry on the same
+		// instance, which installs a fresh connection context.
+		ws.cancel()
 		ws.dialed.Store(false)
 		if resp != nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyBytes))
