@@ -17,12 +17,16 @@
 #
 # Usage: ./dev/soak.sh
 #        WS_URL=ws://host:port WSS_URL=wss://host:port WSSTAT=/path/to/wsstat ./dev/soak.sh
+# predicates run via "$@"; RETURN traps expand locals now
+# shellcheck disable=SC2064,SC2329
 set -uo pipefail  # NOT -e: reject cases run the binary expecting failure.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WS_URL="${WS_URL:-ws://localhost:17080}"
 WSS_URL="${WSS_URL:-wss://localhost:17443}"
 B="${WSSTAT:-./bin/wsstat}"
+# shellcheck source=dev/mock-addr.sh
+source "$SCRIPT_DIR/mock-addr.sh"
 
 PASS=0 FAIL=0 SKIP=0
 declare -a FAILURES=()
@@ -366,7 +370,7 @@ ok "-vv very verbose"              -- "$B" -vv -t hi "$WS_URL/echo"
 ok "-H header"                     -- "$B" -t hi -H "X-Smoke: 1" "$WS_URL/headers"
 ok "--header (alias)"              -- "$B" -t hi --header "X-Smoke: 1" "$WS_URL/headers"
 ok "-H repeated"                   -- "$B" -t hi -H "X-Smoke: 1" -H "X-Other: 2" "$WS_URL/headers"
-ok "--resolve override"            -- "$B" -t hi --resolve "mock:17080:127.0.0.1" "ws://mock:17080/echo"
+ok "--resolve override"            -- "$B" -t hi --resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
 ok "--timeout positive"           -- "$B" --timeout 5s -t hi "$WS_URL/echo"
 ok "--close-timeout positive"     -- "$B" --close-timeout 2s -t hi "$WS_URL/echo"
 ok "--close-timeout >5s (capped)" -- "$B" --close-timeout 9s -t hi "$WS_URL/echo"
@@ -626,7 +630,7 @@ fi
 # ===========================================================================
 section "EFFECT: -H header reaches the server, --resolve dials the override"
 outhas "-H value is transmitted"  "smoke-value" -- "$B" -q -t hi -H "X-Smoke: smoke-value" "$WS_URL/headers"
-outhas "--resolve reaches mock"   "Response"    -- "$B" -t hi --resolve "mock:17080:127.0.0.1" "ws://mock:17080/echo"
+outhas "--resolve reaches mock"   "Response"    -- "$B" -t hi --resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
 
 # ===========================================================================
 section "EFFECT: proxy environment handling"
@@ -636,11 +640,11 @@ section "EFFECT: proxy environment handling"
 # loudly and one that bypasses it succeeds -- that contrast is the whole assertion. The
 # rendered Proxy:/warning lines need a live proxy; client_output_test.go covers those.
 reject "HTTP_PROXY is dialed for a proxied host" "proxyconnect" \
-	-- env HTTP_PROXY=http://127.0.0.1:1 \
-	"$B" -t hi --resolve "mock:17080:127.0.0.1" "ws://mock:17080/echo"
+	-- env -u NO_PROXY -u no_proxy HTTP_PROXY=http://127.0.0.1:1 \
+	"$B" -t hi --resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
 ok "NO_PROXY exempts the host" \
 	-- env HTTP_PROXY=http://127.0.0.1:1 NO_PROXY=mock \
-	"$B" -t hi --resolve "mock:17080:127.0.0.1" "ws://mock:17080/echo"
+	"$B" -t hi --resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
 ok "loopback is exempt from HTTP_PROXY" \
 	-- env HTTP_PROXY=http://127.0.0.1:1 "$B" -t hi "$WS_URL/echo"
 

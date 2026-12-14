@@ -19,7 +19,12 @@ if $COMPOSE ps --status running -q 2>/dev/null | grep -q .; then
 	exit 1
 fi
 
+sleep_pid=""
 cleanup() {
+	# A signal aimed at this script alone leaves the background sleep running.
+	if [[ -n "$sleep_pid" ]]; then
+		kill "$sleep_pid" 2>/dev/null || true
+	fi
 	echo ""
 	echo "==> Stopping mock WS server..."
 	$COMPOSE down
@@ -37,8 +42,9 @@ if [[ "${1:-}" == "up" ]]; then
 	echo "Example: ./bin/wsstat -t hello ws://localhost:17080/echo"
 	echo "Example: ./bin/wsstat -insecure -t hello wss://localhost:17443/echo"
 	echo ""
-	# Block until Ctrl+C so the EXIT trap tears the stack down.
+	# Block until Ctrl+C or TERM so the EXIT trap tears the stack down.
 	sleep infinity &
+	sleep_pid=$!
 	wait
 fi
 

@@ -6,11 +6,15 @@
 # Dependencies: wsstat (built); jq optional (jq-dependent cases skip without it).
 # Usage: ./dev/smoke-test.sh
 #        WS_URL=ws://host:port WSSTAT=/path/to/wsstat ./dev/smoke-test.sh
+# checks run indirectly via "$@"
+# shellcheck disable=SC2329
 set -euo pipefail
 
 WS_URL="${WS_URL:-ws://localhost:17080}"
 WSS_URL="${WSS_URL:-wss://localhost:17443}"
 WSSTAT="${WSSTAT:-./bin/wsstat}"
+# shellcheck source=dev/mock-addr.sh
+source "$(dirname "$0")/mock-addr.sh"
 
 PASS=0 FAIL=0 SKIP=0
 
@@ -178,7 +182,7 @@ check "very verbose"      "$WSSTAT" -vv -t hi "$WS_URL/echo"
 
 # --- Request shaping --------------------------------------------------------
 check "custom header"      bash -c "$WSSTAT -t hi -H 'X-Smoke: 1' $WS_URL/headers | grep -q 1"
-check "resolve override"   "$WSSTAT" -t hi -resolve "mock:17080:127.0.0.1" "ws://mock:17080/echo"
+check "resolve override"   "$WSSTAT" -t hi -resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
 
 # --- Stream subcommand ------------------------------------------------------
 check "stream once"        "$WSSTAT" stream --once -t sub "$WS_URL/stream?rate=10"
@@ -217,7 +221,7 @@ if [[ $HAVE_CURL -eq 1 ]]; then
 else
 	skip "wss verify trusts ca" "curl not installed"
 fi
-check "ws:// scheme"       "$WSSTAT" -t hi "ws://localhost:17080/echo"
+check "ws:// scheme"       "$WSSTAT" -t hi "$WS_URL/echo"
 
 # --- v2 migration errors ----------------------------------------------------
 # wsstat exits non-zero; the pipeline status is grep's, so a found message passes.
