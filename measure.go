@@ -40,6 +40,9 @@ func MeasureText(
 
 // MeasureJSON behaves like MeasureText but encodes each element of msgs as JSON and decodes each
 // response as JSON. Settings are supplied via opts.
+//
+// Response numbers decode as float64, which loses precision beyond 2^53. For exact numbers,
+// use MeasureText and decode the responses yourself.
 func MeasureJSON(
 	ctx context.Context, target *url.URL, msgs []any, opts ...Option,
 ) (*Result, []any, error) {
