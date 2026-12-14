@@ -2175,6 +2175,57 @@ func newTLSEchoServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// TestDialTLSServerName pins the SNI the dial sends: a caller-set ServerName is kept, an
+// empty one defaults to the URL's hostname (not the IP a --resolve override dials), and the
+// caller's *tls.Config is never mutated.
+func TestDialTLSServerName(t *testing.T) {
+	tests := []struct {
+		name       string
+		serverName string // set on the caller's tls.Config
+		host       string // URL hostname; resolved to 127.0.0.1 unless it is an IP
+		want       string // SNI the server sees
+	}{
+		{name: "custom server name is kept", serverName: "custom.test", host: "127.0.0.1",
+			want: "custom.test"},
+		{name: "resolve override keeps the hostname", host: "sni.test", want: "sni.test"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sni := make(chan string, 1)
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(echoHandler))
+			srv.TLS = &tls.Config{
+				Certificates: []tls.Certificate{selfSignedCert(t)},
+				GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+					select {
+					case sni <- hello.ServerName:
+					default:
+					}
+					return nil, nil
+				},
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+			require.NoError(t, err)
+
+			cfg := &tls.Config{InsecureSkipVerify: true, ServerName: tc.serverName}
+			opts := []Option{WithTLSConfig(cfg)}
+			if net.ParseIP(tc.host) == nil {
+				opts = append(opts, WithResolves(map[string]string{
+					net.JoinHostPort(tc.host, port): "127.0.0.1",
+				}))
+			}
+			u := &url.URL{Scheme: "wss", Host: net.JoinHostPort(tc.host, port), Path: "/echo"}
+			ws := New(opts...)
+			require.NoError(t, ws.DialContext(t.Context(), u, http.Header{}))
+			defer ws.Close()
+
+			assert.Equal(t, tc.want, <-sni)
+			assert.Equal(t, tc.serverName, cfg.ServerName, "caller's tls.Config mutated")
+		})
+	}
+}
+
 // TestDialTLS exercises the wss:// dial path: the TLS handshake instrumentation,
 // CertificateDetails parsing, and the text TLS Format section.
 func TestDialTLS(t *testing.T) {
