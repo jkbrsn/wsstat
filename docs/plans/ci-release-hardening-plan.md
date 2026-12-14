@@ -2,6 +2,7 @@
 
 **Date:** 2026-07-10
 **Commit:** 68c92e0 (various-cleanup)
+**Status:** Done (all four phases), 2026-12-11. Deviations: `golangci/golangci-lint-action` is SHA-pinned too (only `actions/*` stay on major tags); the smoke job runs the Docker-based `make smoke` on `ubuntu-24.04` instead of a Docker-free native mode; the release-side `go-version-align` job was dropped because the reusable gates carry the check; Dependabot was not added. Still unverified: a full prerelease dispatch of `release.yml` (last acceptance criterion). The release-artifact non-goal was since done separately (multi-arch binaries, `SHA256SUMS`, arm64 snap).
 
 ## Problem Statement
 
@@ -44,7 +45,7 @@ Six independent changes, each committable on its own:
 As of 68c92e0 the third-party pins in `.github/workflows/release.yml` are:
 
 - `orhun/git-cliff-action@v4` — lines 341, 351
-- `softprops/action-gh-release@v2` — line 361
+- `softprops/action-gh-release@v2` (since bumped to v3) — line 361
 - `snapcore/action-build@v1` — line 388
 - `snapcore/action-publish@v1` — line 391
 
@@ -54,12 +55,12 @@ Replace each with the full commit SHA of the current release, keeping the tag as
 uses: softprops/action-gh-release@<40-char-sha>  # v2.x.y
 ```
 
-First-party `actions/checkout@v6`, `actions/setup-go@v6`, and `golangci/golangci-lint-action@v9` may stay on tags (lower risk, and SHA-pinning them adds update friction for little gain) — but pinning them too is fine if consistency is preferred.
+First-party `actions/checkout@v7`, `actions/setup-go@v7`, and `golangci/golangci-lint-action@v9` may stay on tags (lower risk, and SHA-pinning them adds update friction for little gain) — but pinning them too is fine if consistency is preferred.
 
 Also pin the vulnerability scanner in **both** workflows (`release.yml:158`, `ci-tests.yml:60`):
 
 ```yaml
-- run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4   # was @latest
+- run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0   # was @latest
 ```
 
 Optionally add Dependabot config (`.github/dependabot.yml`, `package-ecosystem: github-actions`) so SHA pins get PR-driven updates instead of rotting.
@@ -174,10 +175,10 @@ Then a Makefile target `smoke-native` and a CI job in quality-gates.yml (or ci-t
 
 ```yaml
   smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
       - run: make build
       - run: make smoke-native
 ```

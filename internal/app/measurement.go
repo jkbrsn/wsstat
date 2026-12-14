@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jkbrsn/wsstat/v3"
@@ -17,7 +18,7 @@ func (c *Client) measureText(
 	target *url.URL,
 	header http.Header,
 ) (*MeasurementResult, error) {
-	msgs := repeat(c.textMessages[0], c.count)
+	msgs := slices.Repeat([]string{c.textMessages[0]}, c.count)
 
 	opts := append(c.wsstatOptions(), wsstat.WithHeaders(header))
 	result, rawResponses, err := wsstat.MeasureText(ctx, target, msgs, opts...)
@@ -48,7 +49,7 @@ func (c *Client) measureJSON(
 	header http.Header,
 ) (*MeasurementResult, error) {
 	req := buildRPCRequest(c.rpcMethod, c.rpcVersion)
-	msgs := repeat[any](req, c.count)
+	msgs := slices.Repeat([]any{req}, c.count)
 
 	opts := append(c.wsstatOptions(), wsstat.WithHeaders(header))
 	result, responses, err := wsstat.MeasureJSON(ctx, target, msgs, opts...)

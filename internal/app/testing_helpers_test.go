@@ -1,14 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -19,23 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func captureStdoutFrom(t *testing.T, fn func() error) string {
+// captureOutput points c's output at a buffer, runs fn, and returns what it printed.
+func captureOutput(t *testing.T, c *Client, fn func() error) string {
 	t.Helper()
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	defer func() { _ = r.Close() }()
-
-	original := os.Stdout
-	os.Stdout = w
-	defer func() { os.Stdout = original }()
-
-	err = fn()
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-
-	output, err := io.ReadAll(r)
-	require.NoError(t, err)
-	return string(output)
+	var buf bytes.Buffer
+	c.stdout, c.ow = &buf, nil
+	require.NoError(t, fn())
+	return buf.String()
 }
 
 func sampleResult(t *testing.T) *wsstat.Result {

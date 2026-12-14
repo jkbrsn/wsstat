@@ -49,7 +49,11 @@ type Result struct {
 	RequestHeaders  http.Header          // Headers of the initial request
 	ResponseHeaders http.Header          // Headers of the response
 	TLSState        *tls.ConnectionState // State of the TLS connection
-	MessageCount    int                  // Number of messages sent and received
+
+	// MessageCount is the number of completed round trips: min(timed writes, timed reads),
+	// where WriteMessage, ReadMessage and PingPong record the timings, plus the data frames
+	// delivered to subscriptions.
+	MessageCount int
 
 	// InvalidUTF8Frames counts inbound text frames that failed UTF-8 validation. Always 0
 	// unless WithValidateUTF8 is set (coder/websocket does not validate text frames itself).
@@ -61,14 +65,20 @@ type Result struct {
 	SubscriptionLastEvent  time.Duration                // Time until last subscription event
 
 	// Duration of each phase of the connection
-	DNSLookup     time.Duration // Time to resolve DNS
-	TCPConnection time.Duration // TCP connection establishment time
+	DNSLookup time.Duration // Time to resolve DNS
+	// TCPConnection is the connect time of the address that was used. When the host resolves
+	// to several addresses, attempts that failed before it are excluded here but included in
+	// the cumulative TCPConnected.
+	TCPConnection time.Duration
 	TLSHandshake  time.Duration // Time to perform TLS handshake
 	WSHandshake   time.Duration // Time to perform WebSocket handshake
-	MessageRTT    time.Duration // Time to send message and receive response
+
+	// MessageRTT is the mean time from a timed write to its read. It is 0 when the counts
+	// of timed writes and reads differ, since the pairing is then ambiguous.
+	MessageRTT time.Duration
 
 	// Cumulative durations over the connection timeline
-	DNSLookupDone        time.Duration // Time to resolve DNS (might be redundant with DNSLookup)
+	DNSLookupDone        time.Duration // Time to resolve DNS; always equals DNSLookup
 	TCPConnected         time.Duration // Time until the TCP connection is established
 	TLSHandshakeDone     time.Duration // Time until the TLS handshake is completed
 	WSHandshakeDone      time.Duration // Time until the WS handshake is completed
@@ -161,8 +171,7 @@ func (r *Result) printURLAndIPSection(s fmt.State) {
 }
 
 // printTLSSectionIfPresent prints TLS handshake details and certificate information
-// if TLSState is set. It ends with a blank line only when TLS details are printed,
-// matching previous behavior.
+// if TLSState is set. It ends with a blank line only when TLS details are printed.
 func (r *Result) printTLSSectionIfPresent(s fmt.State) {
 	if r.TLSState == nil {
 		return
@@ -170,6 +179,10 @@ func (r *Result) printTLSSectionIfPresent(s fmt.State) {
 	fmt.Fprint(s, "TLS handshake details\n")
 	fmt.Fprintf(s, "  Version: %s\n", tls.VersionName(r.TLSState.Version))
 	fmt.Fprintf(s, "  Cipher Suite: %s\n", tls.CipherSuiteName(r.TLSState.CipherSuite))
+	if r.TLSState.CurveID != 0 {
+		fmt.Fprintf(s, "  Key Exchange: %s\n", r.TLSState.CurveID)
+	}
+	fmt.Fprintf(s, "  HelloRetryRequest: %t\n", r.TLSState.HelloRetryRequest)
 	fmt.Fprintf(s, "  Server Name: %s\n", r.TLSState.ServerName)
 	fmt.Fprintf(s, "  Handshake Complete: %t\n", r.TLSState.HandshakeComplete)
 
@@ -205,7 +218,7 @@ func (r *Result) printHeadersSection(s fmt.State) {
 	fmt.Fprintln(s)
 }
 
-// printDurationsSection prints the durations table exactly as before.
+// printDurationsSection prints the durations table.
 func (r *Result) printDurationsSection(s fmt.State) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "DNS lookup:     %4d ms\n", int(r.DNSLookup/time.Millisecond))

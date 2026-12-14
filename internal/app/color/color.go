@@ -19,8 +19,3 @@ var (
 func (c RGB) Sprint(text string) string {
 	return fmt.Sprintf("\033[38;2;%d;%d;%dm%s\033[0m", c.R, c.G, c.B, text)
 }
-
-// Apply is an alias for Sprint for consistency
-func (c RGB) Apply(text string) string {
-	return c.Sprint(text)
-}

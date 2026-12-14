@@ -21,6 +21,7 @@ IP: 66.241.124.119
 Messages sent: 1
 WS version: 13
 TLS version: TLS 1.3
+TLS key exchange: X25519MLKEM768
 
   DNS Lookup    TCP Connection    TLS Handshake    WS Handshake    Message RTT
 |  1.541ms  |      287.437ms  |     321.186ms  |    730.487ms  |   518.387ms  |
@@ -80,51 +81,28 @@ The snap is listed here: [snapcraft.io/wsstat](https://snapcraft.io/wsstat)
 
 #### Binary
 
-Prebuilt release binaries are currently published for **Linux/amd64 only**. On other platforms, build from source (see [macOS and Windows](#macos-and-windows) below).
+Each [release](https://github.com/jkbrsn/wsstat/releases) publishes static binaries named `wsstat-<tag>-<os>-<arch>` for Linux (`386`, `amd64`, `arm64`), macOS (`amd64`, `arm64`) and Windows (`386`, `amd64`, `arm64`; with an `.exe` suffix), plus a `SHA256SUMS` file. The old `wsstat-<tag>` asset name (Linux/amd64) is still published but deprecated; use `wsstat-<tag>-linux-amd64` instead.
 
-##### Linux
-
-Download the binary from the latest release (`amd64`) on [the release page](https://github.com/jkbrsn/wsstat/releases):
+Download the binary for your platform and the checksums, then verify:
 
 ```sh
-wget https://github.com/jkbrsn/wsstat/releases/download/<tag>/wsstat-<tag>
+TAG=<tag>; ASSET=wsstat-$TAG-linux-amd64  # or e.g. wsstat-$TAG-darwin-arm64
+curl -fLO https://github.com/jkbrsn/wsstat/releases/download/$TAG/$ASSET
+curl -fLO https://github.com/jkbrsn/wsstat/releases/download/$TAG/SHA256SUMS
+grep " $ASSET\$" SHA256SUMS | sha256sum -c  # macOS: ... | shasum -a 256 -c
 ```
 
-Make the binary executable:
+On Linux and macOS, make it executable and move it into your `PATH`:
 
 ```sh
-chmod +x wsstat
+chmod +x "$ASSET"
+sudo mv "$ASSET" /usr/local/bin/wsstat  # system-wide
+mv "$ASSET" ~/bin/wsstat  # user-specific, ensure ~/bin is in your PATH
 ```
 
-Move the binary to a directory in your `PATH`:
+On Windows, rename the binary to `wsstat.exe`, place it in a directory of your choice, and add that directory to your `PATH`.
 
-```sh
-sudo mv wsstat /usr/local/bin/wsstat  # system-wide
-mv wsstat ~/bin/wsstat  # user-specific, ensure ~/bin is in your PATH
-```
-
-##### macOS and Windows
-
-Currently not actively supported, but you may build and try it yourself:
-
-```sh
-git clone https://github.com/jkbrsn/wsstat.git
-cd wsstat
-make build-all
-
-# Binary ends up in ./bin/wsstat-<OS>-<ARCH>
-```
-
-Then for Windows:
-
-1. Place the binary in a directory of your choice and add the directory to your `PATH` environment variable.
-2. Rename the binary to `wsstat.exe` for convenience.
-3. You should now be able to run `wsstat` from the command prompt or PowerShell.
-
-For macOS:
-
-1. Make the binary executable: `chmod +x wsstat-darwin-<ARCH>`
-2. Move the binary to a directory in your `PATH`: `sudo mv wsstat-darwin-<ARCH> /usr/local/bin/wsstat`
+To build all platforms from source instead, run `make build-all` in a clone; binaries end up in `./bin/wsstat-<os>-<arch>`.
 
 ### Usage
 
@@ -374,6 +352,14 @@ proxy variables or add the host to `NO_PROXY`.
 In `ping` mode exit 1 also covers total loss (zero pongs received), while partial
 loss with at least one pong still exits 0, so `wsstat ping -c N <url>` works as a
 liveness gate.
+
+In `stream` mode exit 1 also covers a stream that ends on its own short of its
+goal: the server closed or the connection dropped before `-c N` frames arrived, or
+the stream ended on anything other than a normal (1000) or going-away (1001)
+close before reaching its count. Once `-c N` frames (or the `--once` frame)
+arrived the run exits 0 however the connection ends. An unbounded stream (`-c 0`)
+that the server closes normally exits 0, and so does any run you stop with
+`Ctrl-C`, so `wsstat stream -c N <url>` works as a delivery gate.
 
 In `check` mode exit 3 signals that at least one check produced a `fail` verdict;
 warnings still exit 0, so `wsstat check <url>` works as a CI conformance gate. An

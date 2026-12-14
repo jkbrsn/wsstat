@@ -40,7 +40,7 @@ func TestCloseStatus(t *testing.T) {
 
 	ws := New(WithTimeout(2 * time.Second))
 	defer ws.Close()
-	require.NoError(t, ws.DialContext(context.Background(), wsURL, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), wsURL, http.Header{}))
 
 	_, _, readErr := ws.ReadMessage()
 	require.Error(t, readErr)
@@ -68,18 +68,19 @@ func TestCloseEchoNotFabricatedOnReadTimeout(t *testing.T) {
 		if err := rawHandshake(br, conn); err != nil {
 			return
 		}
-		// Hold the connection open, discarding frames, and never echo a close.
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		// Hold the connection open, discarding frames, and never echo a close. The client
+		// forces the socket shut after its close grace; the deadline only bounds a leak.
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(
-		WithTimeout(200*time.Millisecond),
-		WithCloseGrace(800*time.Millisecond),
+		WithTimeout(100*time.Millisecond),
+		WithCloseGrace(300*time.Millisecond),
 		WithDiscardReads(),
 	)
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Let the read pump enter its bounded read before the close begins, so the read bound is
 	// in flight during the closing handshake — the window where it used to kill the conn.
 	time.Sleep(50 * time.Millisecond)
@@ -108,19 +109,21 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 			return
 		}
 		// Hold the connection open, discarding frames, and never echo a close.
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(
 		WithTimeout(100*time.Millisecond),
-		WithCloseGrace(500*time.Millisecond),
+		WithCloseGrace(300*time.Millisecond),
 		WithDiscardReads(),
 	)
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
-	// Do not close; the bounded read times out and the pump tears down on its own.
-	time.Sleep(900 * time.Millisecond)
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	// Do not close; the bounded read times out and the pump tears down on its own. teardown
+	// clears conn only once the closing handshake has run and both pumps have exited.
+	require.Eventually(t, func() bool { return ws.conn.Load() == nil },
+		2*time.Second, 5*time.Millisecond, "read pump never tore the connection down")
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(), "no close frame was ever read")
 	ws.Close()
 }
@@ -132,7 +135,7 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 // the read pump.
 func TestReceivedCloseStatus(t *testing.T) {
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	assert.Equal(t, -1, ws.ReceivedCloseStatus(), "no close frame read yet")
 
 	go func() {
@@ -190,10 +193,11 @@ func TestReceivedCloseStatusSwallowedEcho(t *testing.T) {
 
 	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	// Let the pump drain the flood into the channel until it blocks on the full buffer,
 	// releasing coder's read mutex to the close handshake.
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool { return len(ws.readChan) == cap(ws.readChan) },
+		2*time.Second, time.Millisecond, "read pump never filled its channel")
 	require.NoError(t, ws.CloseWith(1000, ""))
 	assert.Equal(t, 1000, ws.ReceivedCloseStatus(),
 		"echo consumed by coder's close handshake must still surface")
@@ -203,7 +207,7 @@ func TestReceivedCloseStatusSwallowedEcho(t *testing.T) {
 // reads back a single reassembled echo.
 func TestWriteMessageFragmented(t *testing.T) {
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), echoServerAddrWs, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	defer ws.Close()
 
 	fragments := [][]byte{[]byte("frag-one|"), []byte("frag-two|"), []byte("frag-three")}
@@ -224,14 +228,71 @@ func TestWriteMessageFragmentedEmpty(t *testing.T) {
 	assert.Contains(t, err.Error(), "no fragments")
 }
 
-// TestCloseWithInvalidReason asserts CloseWith rejects a close reason that is not valid UTF-8
-// (RFC 6455 §5.5.1 requires the reason to be UTF-8) without initiating the close.
-func TestCloseWithInvalidReason(t *testing.T) {
-	ws := New()
-	err := ws.CloseWith(1000, string([]byte{0xff, 0xfe}))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "UTF-8")
-	assert.False(t, ws.closed.Load(), "a rejected CloseWith must not close the instance")
+// TestCloseWith verifies that CloseWith sends the chosen close code and reason in the closing
+// handshake, and that it validates its arguments.
+func TestCloseWith(t *testing.T) {
+	t.Run("sends chosen code and reason", func(t *testing.T) {
+		gotErr := make(chan error, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			for {
+				if _, _, err := conn.Read(r.Context()); err != nil {
+					gotErr <- err
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		target := &url.URL{Scheme: "ws", Host: srv.Listener.Addr().String(), Path: "/echo"}
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		require.NoError(t, ws.CloseWith(int(websocket.StatusGoingAway), "bye"))
+
+		select {
+		case err := <-gotErr:
+			assert.Equal(t, websocket.StatusGoingAway, websocket.CloseStatus(err))
+			var ce websocket.CloseError
+			require.ErrorAs(t, err, &ce)
+			assert.Equal(t, "bye", ce.Reason)
+		case <-time.After(2 * time.Second):
+			t.Fatal("server never observed the close frame")
+		}
+	})
+
+	t.Run("rejects invalid code", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		defer ws.Close()
+		assert.Error(t, ws.CloseWith(999, ""))
+		assert.Error(t, ws.CloseWith(int(websocket.StatusAbnormalClosure), "")) // 1006, local-only
+	})
+
+	t.Run("rejects over-long reason", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		defer ws.Close()
+		assert.Error(t, ws.CloseWith(int(websocket.StatusNormalClosure), strings.Repeat("x", 124)))
+	})
+
+	t.Run("returns ErrClosed after close", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		ws.Close()
+		assert.ErrorIs(t, ws.CloseWith(int(websocket.StatusNormalClosure), ""), ErrClosed)
+	})
+	t.Run("rejects invalid UTF-8 reason", func(t *testing.T) {
+		// RFC 6455 section 5.5.1 requires the reason to be UTF-8; reject it without closing.
+		ws := New()
+		err := ws.CloseWith(1000, string([]byte{0xff, 0xfe}))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "UTF-8")
+		assert.False(t, ws.closed.Load(), "a rejected CloseWith must not close the instance")
+	})
 }
 
 // rawFrame is a decoded RFC 6455 frame captured off the wire.
@@ -278,7 +339,7 @@ func TestWriteMessageFragmentedFraming(t *testing.T) {
 	host := ln.Addr().String()
 	target := &url.URL{Scheme: "ws", Host: host}
 	ws := New(WithTimeout(2 * time.Second))
-	require.NoError(t, ws.DialContext(context.Background(), target, http.Header{}))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	defer ws.Close()
 
 	fragments := [][]byte{[]byte("aa"), []byte("bbb"), []byte("cccc")}

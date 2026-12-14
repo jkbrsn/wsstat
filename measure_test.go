@@ -15,7 +15,7 @@ import (
 
 func TestMeasureText(t *testing.T) {
 	result, responses, err := MeasureText(
-		context.Background(), echoServerAddrWs, []string{"hello", "world"})
+		t.Context(), echoServerAddrWs, []string{"hello", "world"})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, []string{"hello", "world"}, responses)
@@ -26,7 +26,7 @@ func TestMeasureText(t *testing.T) {
 func TestMeasureJSON(t *testing.T) {
 	payload := map[string]any{"foo": "bar"}
 	result, responses, err := MeasureJSON(
-		context.Background(), echoServerAddrWs, []any{payload})
+		t.Context(), echoServerAddrWs, []any{payload})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Len(t, responses, 1)
@@ -34,20 +34,20 @@ func TestMeasureJSON(t *testing.T) {
 }
 
 func TestMeasurePing(t *testing.T) {
-	result, err := MeasurePing(context.Background(), echoServerAddrWs, 3)
+	result, err := MeasurePing(t.Context(), echoServerAddrWs, 3)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Positive(t, result.TotalTime)
 }
 
 func TestMeasurePingNegativeCount(t *testing.T) {
-	result, err := MeasurePing(context.Background(), echoServerAddrWs, -1)
+	result, err := MeasurePing(t.Context(), echoServerAddrWs, -1)
 	require.Error(t, err)
 	assert.Nil(t, result)
 }
 
 func TestMeasureTextCancelledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, _, err := MeasureText(ctx, echoServerAddrWs, []string{"hello"})
 	require.Error(t, err)
@@ -93,7 +93,7 @@ func TestMeasureDialErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run("MeasureText/"+tc.name, func(t *testing.T) {
 			result, responses, err := MeasureText(
-				context.Background(), tc.target, []string{"hi"}, tc.opts...)
+				t.Context(), tc.target, []string{"hi"}, tc.opts...)
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Nil(t, responses)
@@ -102,14 +102,14 @@ func TestMeasureDialErrors(t *testing.T) {
 
 		t.Run("MeasureJSON/"+tc.name, func(t *testing.T) {
 			result, responses, err := MeasureJSON(
-				context.Background(), tc.target, []any{map[string]any{"a": 1}}, tc.opts...)
+				t.Context(), tc.target, []any{map[string]any{"a": 1}}, tc.opts...)
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Nil(t, responses)
 		})
 
 		t.Run("MeasurePing/"+tc.name, func(t *testing.T) {
-			result, err := MeasurePing(context.Background(), tc.target, 1, tc.opts...)
+			result, err := MeasurePing(t.Context(), tc.target, 1, tc.opts...)
 			require.Error(t, err)
 			assert.Nil(t, result)
 		})

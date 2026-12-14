@@ -33,7 +33,7 @@ if [[ "${1:-}" == "up" ]]; then
 	echo ""
 	echo "Mock WS server ready (Ctrl+C to tear down):"
 	echo "  ws://localhost:17080/<path>   wss://localhost:17443/<path> (self-signed)"
-	echo "Paths: /echo /jsonrpc /stream /large /slow /headers /close-abrupt /push"
+	echo "Paths: see dev/README.md (Endpoints)"
 	echo "Example: ./bin/wsstat -t hello ws://localhost:17080/echo"
 	echo "Example: ./bin/wsstat -insecure -t hello wss://localhost:17443/echo"
 	echo ""

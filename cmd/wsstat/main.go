@@ -91,6 +91,15 @@ const responseFilePerm = 0o644
 // versionFmt is the format string for the "wsstat <version>" line printed on --version.
 const versionFmt = "wsstat %s\n"
 
+// showVersion prints the version line and returns errVersionShown when --version was set.
+func showVersion(cf *commonFlags) error {
+	if !cf.version {
+		return nil
+	}
+	fmt.Printf(versionFmt, version)
+	return errVersionShown
+}
+
 // cliError classifies a failure for the top-level handler: the process exit code and
 // the resolved output contract, so a JSON run can emit a structured error envelope.
 type cliError struct {
@@ -273,9 +282,8 @@ func buildMeasure(args []string) (*app.Client, *url.URL, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, parseErr(err, printMeasureUsage)
 	}
-	if cf.version {
-		fmt.Printf(versionFmt, version)
-		return nil, nil, errVersionShown
+	if err := showVersion(&cf); err != nil {
+		return nil, nil, err
 	}
 	if err := removedFlagError(fs); err != nil {
 		return nil, nil, err
@@ -298,7 +306,6 @@ func buildMeasure(args []string) (*app.Client, *url.URL, error) {
 }
 
 // buildStream parses stream-mode args and returns a validated client and target.
-// Whether --once was requested is available via client.Once().
 func buildStream(args []string) (*app.Client, *url.URL, error) {
 	fs := flag.NewFlagSet("stream", flag.ContinueOnError)
 	cf := newCommonFlags()
@@ -318,9 +325,8 @@ func buildStream(args []string) (*app.Client, *url.URL, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, parseErr(err, printStreamUsage)
 	}
-	if cf.version {
-		fmt.Printf(versionFmt, version)
-		return nil, nil, errVersionShown
+	if err := showVersion(&cf); err != nil {
+		return nil, nil, err
 	}
 	if err := removedFlagError(fs); err != nil {
 		return nil, nil, err
@@ -381,9 +387,8 @@ func buildCheck(args []string) (*app.Client, *url.URL, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, parseErr(err, printCheckUsage)
 	}
-	if cf.version {
-		fmt.Printf(versionFmt, version)
-		return nil, nil, errVersionShown
+	if err := showVersion(&cf); err != nil {
+		return nil, nil, err
 	}
 	if err := removedFlagError(fs); err != nil {
 		return nil, nil, err
@@ -503,9 +508,8 @@ func buildPing(args []string) (pingConfig, error) {
 	if err := fs.Parse(args); err != nil {
 		return pingConfig{}, parseErr(err, printPingUsage)
 	}
-	if cf.version {
-		fmt.Printf(versionFmt, version)
-		return pingConfig{}, errVersionShown
+	if err := showVersion(&cf); err != nil {
+		return pingConfig{}, err
 	}
 	if err := removedFlagError(fs); err != nil {
 		return pingConfig{}, err
@@ -654,9 +658,6 @@ func runStream(args []string) (err error) {
 	}
 	defer deferSinkClose(&err, closeSink, out)
 
-	if client.Once() {
-		return runtimeErr(out, client.StreamSubscriptionOnce(ctx, target))
-	}
 	return runtimeErr(out, client.StreamSubscription(ctx, target))
 }
 

@@ -129,8 +129,8 @@ func TestRunCheckExitCodes(t *testing.T) {
 // interrupted run, an interrupt without a fail is a runtime error (exit 1, never a fabricated
 // pass), and a clean run maps to nil.
 func TestCheckRunOutcome(t *testing.T) {
-	live := context.Background()
-	interrupted, cancel := context.WithCancel(context.Background())
+	live := t.Context()
+	interrupted, cancel := context.WithCancel(t.Context())
 	cancel()
 	failed := &app.CheckReport{Entries: []app.CheckEntry{{ID: "x", Status: app.CheckFail}}}
 	skipped := &app.CheckReport{Entries: []app.CheckEntry{{ID: "x", Status: app.CheckSkip}}}

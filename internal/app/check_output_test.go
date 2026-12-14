@@ -39,7 +39,7 @@ func TestPrintCheckResultsText(t *testing.T) {
 
 	t.Run("grouped layout with ASCII markers", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, client, func() error {
 			return client.PrintCheckResults(report)
 		})
 		// Group headers.
@@ -60,7 +60,7 @@ func TestPrintCheckResultsText(t *testing.T) {
 
 	t.Run("verbose adds detail and took", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never", verbosityLevel: 1}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, client, func() error {
 			return client.PrintCheckResults(report)
 		})
 		assert.Contains(t, out, "101 Switching Protocols")
@@ -69,7 +69,7 @@ func TestPrintCheckResultsText(t *testing.T) {
 
 	t.Run("quiet prints only the summary", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never", quiet: true}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, client, func() error {
 			return client.PrintCheckResults(report)
 		})
 		assert.NotContains(t, out, "Handshake")
@@ -79,7 +79,7 @@ func TestPrintCheckResultsText(t *testing.T) {
 
 	t.Run("color always emits glyphs", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "always"}
-		out := captureStdoutFrom(t, func() error {
+		out := captureOutput(t, client, func() error {
 			return client.PrintCheckResults(report)
 		})
 		assert.Contains(t, out, "✓")     // pass glyph
@@ -105,7 +105,7 @@ func TestCheckSummaryLinePluralization(t *testing.T) {
 func TestPrintCheckResultsJSON(t *testing.T) {
 	report := sampleCheckReport(t)
 	client := &Client{output: OutputJSON}
-	out := captureStdoutFrom(t, func() error {
+	out := captureOutput(t, client, func() error {
 		return client.PrintCheckResults(report)
 	})
 	payload := decodeJSONLine(t, out)

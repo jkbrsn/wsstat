@@ -20,6 +20,9 @@ platforms:
   amd64:
     build-on: [amd64]
     build-for: [amd64]
+  arm64:
+    build-on: [arm64]
+    build-for: [arm64]
 
 apps:
   wsstat:
@@ -29,7 +32,11 @@ apps:
 parts:
   go-deps:
     plugin: nil
-    source: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+    # `on <arch>` matches the build host; each platform builds natively (build-on == build-for).
+    # scripts/check-go-version.sh checks every tarball version against go.mod.
+    source:
+      - on amd64: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+      - on arm64: https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
     source-type: tar
     override-build: |
       install -d "${CRAFT_PART_INSTALL}/usr/local/go"

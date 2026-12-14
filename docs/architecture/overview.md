@@ -17,11 +17,11 @@ core):
    `coder/websocket` with timing instrumentation. Owns the `WSStat` connection handle, the `Result`
    value, the subscription system, and the free one-shot measurement functions. No knowledge of the
    CLI or of output formatting.
-2. **App** (`internal/app/`) — the `Client` that orchestrates a measurement or subscription run and
+2. **App** (`internal/app/`) — the `Client` that orchestrates a measure, stream, ping, or check run and
    formats output (text / JSON / raw, plus the body/clip/verbosity axes). Drives the core; knows
    nothing about flag parsing.
 3. **CLI** (`cmd/wsstat/`) — parses flags, validates the URL (auto-adds `wss://`), builds config,
-   and dispatches the `measure` / `stream` subcommands to the app layer.
+   and dispatches the `measure` / `stream` / `ping` / `check` subcommands to the app layer.
 
 All three layers use the **functional-options pattern**: a constructor takes `...Option`, seeds
 defaults, then applies the options. `New(opts...)` in the core, the `Client` constructor in the
