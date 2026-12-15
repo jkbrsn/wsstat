@@ -83,7 +83,8 @@ func (c *Client) colorizeLossPct(pct float64) string {
 
 // printPingSummary prints the closing statistics block. JSON emits one ping_summary record;
 // text prints a "STATS <url> (...)" line mirroring the PING header, omitting the rtt line
-// when no pong was received. Printed on every termination path, including under -q.
+// when no pong was received. Printed on every termination path, including under -q, where it is
+// the only output and so skips the blank separator line.
 func (c *Client) printPingSummary(report *PingReport) error {
 	w := c.out()
 	if c.output == OutputJSON {
@@ -92,7 +93,9 @@ func (c *Client) printPingSummary(report *PingReport) error {
 	if c.output == OutputRaw {
 		return nil
 	}
-	fmt.Fprintln(w)
+	if !c.quiet {
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintf(w, "%s %s (%d sent, %d received, %s loss)\n",
 		c.colorizeOrange("STATS"), report.Target.String(),
 		report.Sent, report.Received, c.colorizeLossPct(report.LossPct()))

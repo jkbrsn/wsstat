@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -212,14 +214,17 @@ func (c *Client) printVerbose(result *wsstat.Result) {
 	w := c.out()
 	const printValueTemp = "%s: %s\n"
 
-	fmt.Fprintf(w, printValueTemp, c.colorizeOrange("Target"), result.URL.Hostname())
+	fmt.Fprintf(w, printValueTemp, c.colorizeOrange("Host"), result.URL.Hostname())
 	for _, values := range result.IPs {
 		fmt.Fprintf(w, printValueTemp, c.colorizeOrange("IP"), values)
 	}
 	if result.Proxy != "" {
 		fmt.Fprintf(w, printValueTemp, c.colorizeOrange("Proxy"), result.Proxy)
 	}
-	fmt.Fprintf(w, "%s: %d\n", c.colorizeOrange("Messages sent"), result.MessageCount)
+	// Only measure mode has a round-trip count; stream and ping print a dial-time snapshot.
+	if c.mode == ModeMeasure {
+		fmt.Fprintf(w, "%s: %d\n", c.colorizeOrange("Messages sent"), result.MessageCount)
+	}
 	for key, values := range result.RequestHeaders {
 		if key == "Sec-WebSocket-Version" {
 			fmt.Fprintf(w, printValueTemp,
@@ -245,11 +250,16 @@ func (c *Client) printVVerbose(result *wsstat.Result) {
 	const printIndentedValueTemp = "  %s: %s\n"
 
 	fmt.Fprintln(w, c.colorizeOrange("Target"))
-	fmt.Fprintf(w, "  %s:  %s\n", c.colorizeGreen("URL"), result.URL.Hostname())
+	fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen("Host"), result.URL.Hostname())
 	for _, ip := range result.IPs {
 		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen("IP"), ip)
 	}
-	fmt.Fprintf(w, "  %s: %d\n", c.colorizeGreen("Messages sent"), result.MessageCount)
+	if result.Proxy != "" {
+		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen("Proxy"), result.Proxy)
+	}
+	if c.mode == ModeMeasure {
+		fmt.Fprintf(w, "  %s: %d\n", c.colorizeGreen("Messages sent"), result.MessageCount)
+	}
 	fmt.Fprintln(w)
 	if result.TLSState != nil {
 		fmt.Fprintln(w, c.colorizeOrange("TLS"))
@@ -273,12 +283,16 @@ func (c *Client) printVVerbose(result *wsstat.Result) {
 		fmt.Fprintln(w)
 	}
 	fmt.Fprintln(w, c.colorizeOrange("Request headers"))
-	for key, values := range result.RequestHeaders {
-		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
-	}
+	c.printHeaders(result.RequestHeaders)
 	fmt.Fprintln(w, c.colorizeOrange("Response headers"))
-	for key, values := range result.ResponseHeaders {
-		fmt.Fprintf(w, printIndentedValueTemp, c.colorizeGreen(key), c.headerValue(key, values))
+	c.printHeaders(result.ResponseHeaders)
+}
+
+// printHeaders prints one indented line per header for -vv output, sorted by name so runs
+// diff cleanly. Values keep their wire order and are masked per headerValue.
+func (c *Client) printHeaders(h http.Header) {
+	for _, key := range slices.Sorted(maps.Keys(h)) {
+		fmt.Fprintf(c.out(), "  %s: %s\n", c.colorizeGreen(key), c.headerValue(key, h[key]))
 	}
 }
 
@@ -325,8 +339,8 @@ func (c *Client) headerValue(key string, values []string) string {
 
 // PrintRequestDetails prints connection and request information to stdout.
 // Output verbosity is controlled by client configuration:
-//   - verbosity 0: URL and IP only
-//   - verbosity 1: adds target summary, message count, TLS version
+//   - verbosity 0: host and IP only
+//   - verbosity 1: adds all IPs, proxy, message count (measure mode only), TLS version
 //   - verbosity 2+: adds full TLS details, certificates, and all headers
 //
 // In JSON format mode, this outputs nothing (details are in timing JSON).
@@ -353,10 +367,9 @@ func (c *Client) PrintRequestDetails(result *MeasurementResult) error {
 	case c.verbosityLevel >= 1:
 		c.printVerbose(result.Result)
 	default:
-		const printValueTemp = "%s: %s\n"
-		fmt.Fprintf(w, printValueTemp, c.colorizeGreen("URL"), result.Result.URL.Hostname())
+		fmt.Fprintf(w, "%s: %s\n", c.colorizeGreen("Host"), result.Result.URL.Hostname())
 		if len(result.Result.IPs) > 0 {
-			fmt.Fprintf(w, "%s:  %s\n", c.colorizeGreen("IP"), result.Result.IPs[0])
+			fmt.Fprintf(w, "%s:   %s\n", c.colorizeGreen("IP"), result.Result.IPs[0])
 		}
 	}
 

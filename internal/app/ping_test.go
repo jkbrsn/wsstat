@@ -488,6 +488,18 @@ func TestPingSummaryOutput(t *testing.T) {
 		assert.Contains(t, out, "rtt: min=11.8ms avg=12.1ms max=12.3ms stddev=0.2ms")
 	})
 
+	t.Run("text keeps the blank separator after reply lines", func(t *testing.T) {
+		c := &Client{output: OutputText, colorMode: "never"}
+		out := captureOutput(t, c, func() error { return c.printPingSummary(full()) })
+		assert.True(t, strings.HasPrefix(out, "\nSTATS "), "got %q", out)
+	})
+
+	t.Run("quiet starts with STATS, no leading blank line", func(t *testing.T) {
+		c := &Client{output: OutputText, colorMode: "never", quiet: true}
+		out := captureOutput(t, c, func() error { return c.printPingSummary(full()) })
+		assert.True(t, strings.HasPrefix(out, "STATS "), "got %q", out)
+	})
+
 	t.Run("text omits rtt when zero received", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never"}
 		out := captureOutput(t, c, func() error {

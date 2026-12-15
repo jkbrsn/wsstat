@@ -16,21 +16,21 @@ The CLI client provides a simple and easy to use tool to check the status of a W
 ```sh
 ~ wsstat -v echo.websocket.org
 
-Target: echo.websocket.org
+Host: echo.websocket.org
 IP: 66.241.124.119
 Messages sent: 1
 WS version: 13
 TLS version: TLS 1.3
 TLS key exchange: X25519MLKEM768
 
-  DNS Lookup    TCP Connection    TLS Handshake    WS Handshake    Message RTT
-|  1.541ms  |      287.437ms  |     321.186ms  |    730.487ms  |   518.387ms  |
-|           |                 |                |               |              |
-|  DNS lookup:1.541ms         |                |               |              |
-|                 TCP connected:288.979ms      |               |              |
-|                                       TLS done:610.165ms     |              |
-|                                                        WS done:1340.652ms   |
--                                                                         Total:2366.209ms
+  DNS Lookup    TCP Connection    TLS Handshake    WS Handshake       Message RTT
+|  1.541ms  |      287.437ms  |     321.186ms  |    730.487ms  |      518.387ms  |
+|           |                 |                |               |                 |
+|  DNS lookup:1.541ms         |                |               |                 |
+|                 TCP connected:288.979ms      |               |                 |
+|                                       TLS done:610.165ms     |                 |
+|                                                        WS done:1340.652ms      |
+-                                                                            Total:2366.209ms
 ```
 
 Without `-v`, output is a compact summary:
@@ -38,8 +38,8 @@ Without `-v`, output is a compact summary:
 ```sh
 ~ wsstat echo.websocket.org
 
-URL: echo.websocket.org
-IP:  66.241.124.119
+Host: echo.websocket.org
+IP:   66.241.124.119
 
 Round-trip time: 492.884ms (1 message)
 Total time: 2296.079ms
@@ -242,6 +242,7 @@ wsstat check wss://echo.example.com
 ```
 
 ```text
+CHECK wss://echo.example.com
 Handshake
   ok   101 upgrade
   ok   Sec-WebSocket-Accept valid

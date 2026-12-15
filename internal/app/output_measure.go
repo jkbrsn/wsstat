@@ -68,27 +68,33 @@ func (c *Client) printTimingResultsBasic(result *wsstat.Result, count int) {
 }
 
 // printTimingResultsTiered formats and prints the WebSocket statistics to the terminal
-// in a tiered fashion.
+// in a tiered fashion. Header labels are right-aligned to their column's closing pipe.
 func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, label string) {
 	w := c.out()
+	// No round trip was measured (e.g. a stream without request/response pairing): show a
+	// placeholder at the same width as a formatPadLeft value rather than a misleading 0ms.
+	rtt := formatPadLeft(result.MessageRTT)
+	if result.MessageRTT == 0 {
+		rtt = fmt.Sprintf("%9s", "-")
+	}
 	const wssPrintTemplate = `
-  DNS Lookup    TCP Connection    TLS Handshake    WS Handshake    %-17s
-|%s  |      %s  |     %s  |    %s  |   %s  |
-|           |                 |                |               |              |
-|  DNS lookup:%s        |                |               |              |
-|                 TCP connected:%s       |               |              |
-|                                       TLS done:%s      |              |
-|                                                        WS done:%s     |
--                                                                         Total:%s
+  DNS Lookup    TCP Connection    TLS Handshake    WS Handshake  %16s
+|%s  |      %s  |     %s  |    %s  |      %s  |
+|           |                 |                |               |                 |
+|  DNS lookup:%s        |                |               |                 |
+|                 TCP connected:%s       |               |                 |
+|                                       TLS done:%s      |                 |
+|                                                        WS done:%s        |
+-                                                                            Total:%s
 `
 	const wsPrintTemplate = `
-  DNS Lookup    TCP Connection    WS Handshake    %-17s
-|%s  |      %s  |    %s  |  %s   |
-|           |                 |               |              |
-|  DNS lookup:%s        |               |              |
-|                 TCP connected:%s      |              |
-|                                       WS done:%s     |
--                                                        Total:%s
+  DNS Lookup    TCP Connection    WS Handshake  %16s
+|%s  |      %s  |    %s  |      %s  |
+|           |                 |               |                 |
+|  DNS lookup:%s        |               |                 |
+|                 TCP connected:%s      |                 |
+|                                       WS done:%s        |
+-                                                           Total:%s
 `
 
 	switch u.Scheme {
@@ -99,7 +105,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 			c.colorizeGreen(formatPadLeft(result.TCPConnection)),
 			c.colorizeGreen(formatPadLeft(result.TLSHandshake)),
 			c.colorizeGreen(formatPadLeft(result.WSHandshake)),
-			c.colorizeGreen(formatPadLeft(result.MessageRTT)),
+			c.colorizeGreen(rtt),
 			c.colorizeGreen(formatPadRight(result.DNSLookupDone)),
 			c.colorizeGreen(formatPadRight(result.TCPConnected)),
 			c.colorizeGreen(formatPadRight(result.TLSHandshakeDone)),
@@ -113,7 +119,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 			c.colorizeGreen(formatPadLeft(result.DNSLookup)),
 			c.colorizeGreen(formatPadLeft(result.TCPConnection)),
 			c.colorizeGreen(formatPadLeft(result.WSHandshake)),
-			c.colorizeGreen(formatPadLeft(result.MessageRTT)),
+			c.colorizeGreen(rtt),
 			c.colorizeGreen(formatPadRight(result.DNSLookupDone)),
 			c.colorizeGreen(formatPadRight(result.TCPConnected)),
 			c.colorizeGreen(formatPadRight(result.WSHandshakeDone)),
@@ -255,8 +261,9 @@ func (c *Client) PrintTimingResults(u *url.URL, result *MeasurementResult) error
 	case c.verbosityLevel <= 0:
 		c.printTimingResultsBasic(result.Result, c.count)
 	default:
+		// Only measure mode averages round trips; elsewhere MessageCount counts other traffic.
 		rttLabel := "Message RTT"
-		if c.count > 1 || result.Result.MessageCount > 1 {
+		if c.mode == ModeMeasure && (c.count > 1 || result.Result.MessageCount > 1) {
 			rttLabel = "Mean Message RTT"
 		}
 		c.printTimingResultsTiered(result.Result, u, rttLabel)
