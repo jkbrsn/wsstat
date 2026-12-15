@@ -815,9 +815,16 @@ func applyDefaultHeaders(headers http.Header) http.Header {
 }
 
 // enqueueWrite queues a frame for the write pump without recording a write timing.
-// It reports whether the frame was queued; false means the connection is closing
-// and the frame was dropped.
+// It reports whether the frame was queued; false means the connection is not yet
+// established or is closing, and the frame was dropped.
 func (ws *WSStat) enqueueWrite(messageType int, data []byte) bool {
+	// Before DialContext there is no write pump: a queued frame would wait out the dial,
+	// counting it in its round trip, or block for good on an unbuffered queue. Loading conn
+	// first also orders the ws.ctx reads below after DialContext installed it.
+	if ws.conn.Load() == nil {
+		ws.log.Debug().Msg("Dropping write message, connection not established")
+		return false
+	}
 	// Check if connection is closing before attempting to write
 	select {
 	case <-ws.ctx.Done():
@@ -836,11 +843,10 @@ func (ws *WSStat) enqueueWrite(messageType int, data []byte) bool {
 	}
 }
 
-// WriteMessage sends a message through the WebSocket connection. DialContext must have
-// succeeded first: an earlier call queues the frame and counts the wait for the dial in its
-// round-trip time, and blocks while the queue is full (at once with WithBufferSize(0)).
-// Sets time: MessageWrites. A message dropped because the connection is closing
-// records no timing, keeping the write/read ledgers pairable.
+// WriteMessage sends a message through the WebSocket connection. A message written before
+// DialContext succeeds, or once the connection is closing, is dropped and records no
+// timing, keeping the write/read ledgers pairable.
+// Sets time: MessageWrites
 func (ws *WSStat) WriteMessage(messageType int, data []byte) {
 	t := time.Now()
 	if !ws.enqueueWrite(messageType, data) {
@@ -852,10 +858,10 @@ func (ws *WSStat) WriteMessage(messageType int, data []byte) {
 }
 
 // WriteMessageJSON sends a message through the WebSocket connection. Like WriteMessage, it
-// requires a successful DialContext first.
-// Sets time: MessageWrites. A message dropped because the connection is closing
-// (or one that fails to marshal) records no timing, keeping the write/read
-// ledgers pairable.
+// drops a message written before DialContext succeeds or once the connection is closing;
+// a dropped message (or one that fails to marshal) records no timing, keeping the
+// write/read ledgers pairable.
+// Sets time: MessageWrites
 func (ws *WSStat) WriteMessageJSON(v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
