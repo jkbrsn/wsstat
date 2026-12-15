@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
 - (ci) The release workflow runs only from `main`, and concurrent dispatches queue instead of racing on the tag.
+- (lib) Once `Close` or `CloseWith` begins, the connection no longer answers the peer's pings with pongs.
 - Invalid-flag errors name the flag in one wording (`--count must be zero or greater`, `--output must be text, json, or raw`), and the `invalid settings:` prefix is gone; exit codes are unchanged.
 
 ### Deprecated
@@ -50,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ping -q` no longer prints a blank line before `STATS`, and `stream -v` shows `-` instead of `0ms` for the message RTT it does not measure.
 - `stream` against a peer that stops reading now reports the write that timed out as the subscription error and in the summary, instead of `failed to get reader: use of closed network connection`.
 - (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. A write still in flight when the context ends (`WriteMessage*`, `WriteMessageFragmented`, or a `PingPong` ping) finishes first, and the close frame follows it; `Close` waits for it at most the close grace. A `PingPongContext` context that ends mid-ping only cuts the pong wait short and does not drop the connection.
-- (lib) `ReceivedCloseStatus` no longer reports a close echo that never arrived (status 1000 by default) when the connection had already dropped: under a write cut off by its timeout (a message write via `WriteMessage*` or `WriteMessageFragmented`, a `PingPong` ping, or the pong the connection sends back to a peer's ping), or by a local kill a read found before the close.
+- (lib) `ReceivedCloseStatus` no longer reports a close echo that never arrived (status 1000 by default) when the connection had already dropped: under a write cut off by its timeout (a message write via `WriteMessage*` or `WriteMessageFragmented`, a `PingPong` ping, or the pong the connection sends back to a peer's ping), by a local kill a read found before the close, or under a stalled protocol-error close sent in reply to a malformed peer frame; nor when the peer sends a ping while the closing handshake waits for its echo. After any other read failure that is not the peer's close frame (for example a malformed frame or a message over the read limit), it also reports no echo that only the closing handshake read.
 - (lib) A `WriteMessageFragmented` call that fails, for example by timing out, now always ends the connection and is reported as its cause (for example as the subscription error), as a failed `WriteMessage` is, instead of `use of closed network connection`.
 - (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
 - (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
@@ -66,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) A write that times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage` (so `MeasureText`), instead of the follow-on `failed to get reader: use of closed network connection` or `context canceled`.
 - The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
 - (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
+- (lib) A `PingPong` ping whose write times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage`, instead of the follow-on `failed to get reader: use of closed network connection`.
 - The `-v` timing diagram keeps its columns aligned when cumulative times reach 100ms or more.
 - (lib) A `WriteMessage` before `DialContext` is dropped instead of queuing (which inflated the first RTT) or blocking forever with `WithBufferSize(0)`.
 
