@@ -37,8 +37,10 @@ func formatPadLeft(d time.Duration) string {
 	return fmt.Sprintf("%7sms", msString(d))
 }
 
+// formatPadRight left-aligns a cumulative time in 10 columns, enough for "1340.652ms". Longer
+// values overflow and shift the rest of their row.
 func formatPadRight(d time.Duration) string {
-	return fmt.Sprintf("%-8s", msString(d)+msUnit)
+	return fmt.Sprintf("%-10s", msString(d)+msUnit)
 }
 
 func formatDuration(d time.Duration) string {

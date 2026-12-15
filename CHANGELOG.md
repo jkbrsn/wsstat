@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
 - (ci) The release workflow runs only from `main`, and concurrent dispatches queue instead of racing on the tag.
+- Invalid-flag errors name the flag in one wording (`--count must be zero or greater`, `--output must be text, json, or raw`), and the `invalid settings:` prefix is gone; exit codes are unchanged.
 
 ### Deprecated
 
@@ -65,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) A write that times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage` (so `MeasureText`), instead of the follow-on `failed to get reader: use of closed network connection` or `context canceled`.
 - The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
 - (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
+- The `-v` timing diagram keeps its columns aligned when cumulative times reach 100ms or more.
 - (lib) A `WriteMessage` before `DialContext` is dropped instead of queuing (which inflated the first RTT) or blocking forever with `WithBufferSize(0)`.
 
 ### Security

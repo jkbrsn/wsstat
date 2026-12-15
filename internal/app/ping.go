@@ -142,7 +142,7 @@ func (c *Client) validatePing() error {
 		c.interval = defaultPingInterval
 	}
 	if c.interval < minPingInterval {
-		return fmt.Errorf("interval must be at least %s", minPingInterval)
+		return fmt.Errorf("--interval must be at least %s", minPingInterval)
 	}
 	return nil
 }
