@@ -168,6 +168,14 @@ func TestMeasureFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "the subcommand must come first")
 	})
 
+	t.Run("subcommand hint covers ping and check", func(t *testing.T) {
+		for _, sub := range []string{"ping", "check"} {
+			_, _, err := buildMeasure([]string{"-v", sub, "example.com"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "wsstat "+sub+" [options] <url>")
+		}
+	})
+
 	t.Run("flags after the URL get an ordering hint", func(t *testing.T) {
 		// stdlib flag stops parsing at the first positional, so -v becomes a positional.
 		_, _, err := buildMeasure([]string{"example.com", "-v"})

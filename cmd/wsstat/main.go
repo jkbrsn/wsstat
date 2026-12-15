@@ -224,6 +224,15 @@ func registerRemoved(fs *flag.FlagSet) {
 	fs.String("format", "", "removed in v3")
 }
 
+// flagDisplay renders a flag name in its canonical spelling: one dash for single-letter
+// names, two otherwise.
+func flagDisplay(name string) string {
+	if len(name) == 1 {
+		return "-" + name
+	}
+	return "--" + name
+}
+
 // removedFlagError returns a targeted migration error if any flag removed in v3
 // was explicitly set on fs. Detection runs after Parse, so it sees only genuine
 // flag tokens, never values that merely look like a removed flag.
@@ -234,7 +243,7 @@ func removedFlagError(fs *flag.FlagSet) error {
 			return
 		}
 		if hint, ok := removedFlags[f.Name]; ok {
-			err = fmt.Errorf("-%s was removed in v3; %s", f.Name, hint)
+			err = fmt.Errorf("%s was removed in v3; %s", flagDisplay(f.Name), hint)
 		}
 	})
 	return err
@@ -469,11 +478,8 @@ func unsupportedFlagError(fs *flag.FlagSet, cmd string, flags map[string]unsuppo
 			return
 		}
 		if u, ok := flags[f.Name]; ok {
-			dashes := "--"
-			if len(f.Name) == 1 {
-				dashes = "-"
-			}
-			err = fmt.Errorf("%s%s is not supported in %s mode: %s", dashes, f.Name, cmd, u.reason)
+			err = fmt.Errorf("%s is not supported in %s mode: %s",
+				flagDisplay(f.Name), cmd, u.reason)
 		}
 	})
 	return err
