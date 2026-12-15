@@ -85,6 +85,8 @@ func TestExitCodes(t *testing.T) {
 			"Error: --output must be text, json, or raw\n", ""},
 		{"negative stream buffer", []string{"stream", "-b", "-1", "-t", "a", echo}, exitUsage,
 			"Error: --buffer must be zero or greater\n", ""},
+		{"bad body", []string{"--body", "bogus", echo}, exitUsage,
+			"Error: --body must be auto or compact\n", ""},
 		{"ping interval below floor", []string{"ping", "-i", "5ms", echo}, exitUsage,
 			"Error: --interval must be at least 10ms\n", ""},
 		{"negative ping deadline", []string{"ping", "-w", "-1s", echo}, exitUsage,

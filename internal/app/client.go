@@ -541,7 +541,7 @@ func (c *Client) Validate() error {
 			return nil
 		}
 		if c.count > 1 {
-			return errors.New("count must be 0 or 1 when --once is set")
+			return errors.New("--count must be 0 or 1 with --once")
 		}
 		c.count = 1
 		return nil
