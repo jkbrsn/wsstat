@@ -362,6 +362,7 @@ func TestSubscriptionSurvivesIdleBeyondTimeout(t *testing.T) {
 	// Regression: the per-read dial/read timeout must not tear down a long-lived
 	// subscription that is merely idle. A 5s (here 100ms) silence used to finalize
 	// every active subscription with a deadline error and close the connection.
+	t.Parallel()
 	ws := New(WithTimeout(100 * time.Millisecond))
 	defer ws.Close()
 	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
@@ -1082,6 +1083,7 @@ func TestSubscriptionDialCancelCauseReportsNilError(t *testing.T) {
 // a write that times out against a peer that never reads), the pumps close the WSStat, and
 // the error that ended the subscription must still be reported.
 func TestSubscriptionInternalTeardownReportsError(t *testing.T) {
+	t.Parallel()
 	t.Run("dial context deadline", func(t *testing.T) {
 		for i := range 20 {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
