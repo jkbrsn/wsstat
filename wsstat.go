@@ -170,7 +170,7 @@ type WSStat struct {
 	// with teardown. -1 until a close frame arrives (see ReceivedCloseStatus).
 	recvCloseStatus atomic.Int64
 	// closeEchoLost marks that a failed read (the bounded read's timeout, coder's internal
-	// pong write, a local kill before teardown) or a write's context end (a message or ping)
+	// pong write, a local kill before teardown) or a write's timeout (a message or ping)
 	// tore the connection down: coder kills the conn when a read or write context ends, and
 	// its Close masks the resulting
 	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
@@ -182,7 +182,7 @@ type WSStat struct {
 	pumpErr atomic.Pointer[error]
 	// writeMu is held across a write (the write pump's or WriteMessageFragmented's) and the
 	// recording of what its end reveals, so the read pump and recordCloseEcho can wait out a
-	// write whose context end closed the connection under them.
+	// write whose timeout closed the connection under them.
 	writeMu sync.Mutex
 	// pingMu is read-held by each PingPongContext ping across its write and pong wait, the
 	// ping's counterpart of writeMu for recordCloseEcho. It is separate so that a pong wait
@@ -534,13 +534,13 @@ func (ws *WSStat) recordCloseEcho(sent websocket.StatusCode, err error) {
 	ws.recvCloseStatus.CompareAndSwap(-1, int64(sent))
 }
 
-// noteWriteEnd flags the close echo lost when a write's context (a cancel or its timeout)
-// had ended by the time the write returned: coder kills the connection when a write's context
-// ends mid-frame, so the closing handshake then runs on a dead conn. It keys on the context,
-// not the write's error: the kill can land while the write still returns nil, or surface as
-// net.ErrClosed from the next frame. From outside coder a context end without a kill (while
-// waiting for coder's write lock, or just after a frame went out whole) looks the same, and is
-// flagged too, erring toward reporting no echo. Call it under writeMu (pingMu for a ping),
+// noteWriteEnd flags the close echo lost when a write's timeout had ended by the time the
+// write returned: coder kills the connection when a write's context ends mid-frame, so the
+// closing handshake then runs on a dead conn. It keys on the context, not the write's error:
+// the kill can land while the write still returns nil, or surface as net.ErrClosed from the
+// next frame. From outside coder a timeout without a kill (while waiting for coder's write
+// lock, or just after a frame went out whole) looks the same, and is flagged too, erring
+// toward reporting no echo. Call it under writeMu (pingMu for a ping),
 // which recordCloseEcho waits out, and before canceling writeCtx.
 func (ws *WSStat) noteWriteEnd(writeCtx context.Context) {
 	if writeCtx.Err() != nil {
@@ -662,10 +662,13 @@ func (ws *WSStat) writePump() {
 // connection's cause. fallout reports a write that lost its connection to something else.
 func (ws *WSStat) pumpWrite(conn *websocket.Conn, write *wsWrite) (fallout bool, err error) {
 	// Start the timeout once writeMu is held, so waiting out a WriteMessageFragmented
-	// does not spend it and the write does not enter coder with an expired context.
+	// does not spend it and the write does not enter coder with an expired context. As for a
+	// ping, the write runs under its timeout alone: coder drops the connection when a write's
+	// context ends mid-frame, so a connection context end lets the write finish and the
+	// closing handshake follow it, which Close bounds by the close grace.
 	ws.writeMu.Lock()
 	defer ws.writeMu.Unlock()
-	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
+	writeCtx, cancel := context.WithTimeout(context.Background(), ws.timeout)
 	defer cancel()
 	err = conn.Write(writeCtx, toCoderType(write.messageType), write.data)
 	ws.noteWriteEnd(writeCtx)
@@ -691,10 +694,10 @@ func (ws *WSStat) pumpWrite(conn *websocket.Conn, write *wsWrite) (fallout bool,
 
 // DialContext establishes a new WebSocket connection bound to ctx. Canceling ctx aborts a dial
 // in progress; once connected, canceling ctx (or calling Close) unblocks in-flight reads and
-// writes and closes the connection with the RFC 6455 closing handshake, bounded by
-// WithCloseGrace. This is best effort: a write in flight when ctx ends is cut off, which
-// drops the connection without a close frame. If required, specify custom headers to merge
-// with the default headers.
+// closes the connection with the RFC 6455 closing handshake, bounded by WithCloseGrace. A
+// write in flight when ctx ends is not cut off: the close frame follows it once it finishes
+// (within the timeout), and Close waits for it at most the close grace before dropping the
+// connection. If required, specify custom headers to merge with the default headers.
 //
 // A WSStat instance is single-use: after a successful dial (or a Close), DialContext returns
 // an error; create a new instance to reconnect. A failed dial leaves the instance reusable.
@@ -887,11 +890,12 @@ func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) er
 		return ErrConnectionNotEstablished
 	}
 
-	// Hold writeMu like the write pump, so a write whose context end kills the connection
-	// flags it before the read pump or the close goroutine acts on the dead conn. The timeout
-	// starts once it is held, so waiting out a pump write does not spend it.
+	// Hold writeMu like the write pump, so a write whose timeout kills the connection flags
+	// it before the read pump or the close goroutine acts on the dead conn. The timeout
+	// starts once it is held, so waiting out a pump write does not spend it, and is the
+	// write's only bound, as in the write pump, so a connection context end does not cut it off.
 	ws.writeMu.Lock()
-	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
+	writeCtx, cancel := context.WithTimeout(context.Background(), ws.timeout)
 	err := writeFragments(writeCtx, conn, messageType, fragments)
 	ws.noteWriteEnd(writeCtx)
 	// As in the write pump, record the write's failure as the cause under writeMu, before the

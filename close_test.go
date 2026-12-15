@@ -132,15 +132,14 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 }
 
 // TestCloseEchoNotFabricatedMidWrite pins the close-echo contract when a write is torn down
-// mid-frame. coder kills the connection when a write's context ends, so the closing handshake
+// mid-frame. coder kills the connection when a write's timeout ends it, so the closing handshake
 // runs on a dead conn and its masked net.ErrClosed must not be read as a peer echo, at either
-// write site. In the stall cases the peer reads 64 KiB and then stops, so a 64 MiB write cannot
-// finish (it exceeds any loopback socket buffering) and is in flight, deterministically, when
-// its context ends: by the dial context's cancel or by the write's own timeout. The head is
-// small so the peer has it well inside the 200ms timeout even on a loaded runner. In the flood
-// cases the peer keeps reading small messages, so the cancel can also land as a write returns
-// nil while coder's kill is already under way. The peer never echoes a close, so any status
-// but -1 is fabricated.
+// write site. In the timeout cases the peer reads 64 KiB and then stops, so a 64 MiB write
+// cannot finish (it exceeds any loopback socket buffering) and is in flight, deterministically,
+// when its timeout fires. The head is small so the peer has it well inside the 200ms timeout
+// even on a loaded runner. In the flood cases the peer keeps reading small messages while the
+// dial context is canceled; the cancel does not cut a write off, so teardown follows the write
+// in flight. The peer never echoes a close, so any status but -1 is fabricated.
 func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 	big := make([]byte, 64<<20)
 	small := make([]byte, 8<<10)
@@ -163,10 +162,8 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 		then     func(r io.Reader) // the peer after its first 64 KiB; nil stalls
 		byCancel bool
 	}{
-		{name: "pump/cancel", write: pump, byCancel: true},
 		{name: "pump/timeout", write: pump},
 		{name: "pump/flood-cancel", write: pumpFlood, then: drain, byCancel: true},
-		{name: "fragmented/cancel", write: fragmented, byCancel: true},
 		{name: "fragmented/timeout", write: fragmented},
 		{name: "fragmented/flood-cancel", write: fragmentedFlood, then: drain, byCancel: true},
 	}
@@ -179,9 +176,9 @@ func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			// Unbounded reads keep the read bound out of it: only the write's context may end
-			// the connection. A cancel between writes leaves it alive, and the handshake then
-			// waits out the grace for the echo that never comes.
+			// Unbounded reads keep the read bound out of it: only the write's timeout may end
+			// the connection. A cancel leaves it alive, and the handshake then waits out the
+			// grace for the echo that never comes.
 			ws := New(WithTimeout(timeout), WithCloseGrace(200*time.Millisecond),
 				WithUnboundedReads())
 			require.NoError(t, ws.DialContext(ctx, target, http.Header{}))

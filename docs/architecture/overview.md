@@ -78,7 +78,10 @@ Reads run under their own context (`readCtx`), not the dial context: coder drops
 as a read's context ends, so a read tied to the caller's context would die before the echo arrives
 and force an ungraceful 1006 teardown. The dial context still bounds the dial, and its end (Ctrl-C,
 a deadline) stops the write pump, which starts the same graceful teardown; `readCtx` is cancelled
-only after step 1. The raw `net.Conn` is captured
+only after step 1. Writes (message, fragmented, ping) likewise run under their own timeout alone, so
+a write in flight when the dial context ends finishes and the Close frame follows it; step 1's forced
+shut also ends a write stalled on a non-reading peer, so `Close` still waits at most `closeGrace`.
+The raw `net.Conn` is captured
 during dialing (the underlying socket, not the TLS wrapper) precisely so step 1 can force it shut;
 `closeGrace` is exposed via `WithCloseGrace`.
 
