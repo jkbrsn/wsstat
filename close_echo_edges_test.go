@@ -3,6 +3,7 @@ package wsstat
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,9 +22,9 @@ import (
 // malformed peer frame. coder answers it from inside Read with a protocol-error close (1002); if
 // that write stalls, coder's own 5s write timeout kills the conn and masks the failure, the read
 // returns the protocol error, and the closing handshake then runs on the dead conn. In "stalled"
-// the client's socket writes block once the peer has sent the frame and the peer never echoes,
-// so any status but -1 is fabricated. In "echoed" the close goes out and the peer echoes it,
-// which must still be recorded. The subtests run in parallel to share the 5s wait.
+// the client's socket dies on that write, standing in for the timeout's kill, and the peer never
+// echoes, so any status but -1 is fabricated. In "echoed" the close goes out and the peer echoes
+// it, which must still be recorded.
 func TestCloseEchoNotFabricatedAfterProtocolError(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -34,7 +36,6 @@ func TestCloseEchoNotFabricatedAfterProtocolError(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			send := make(chan struct{})
 			target := malformedFramePeer(t, send)
 			ws := New(WithUnboundedReads(), WithCloseGrace(time.Second))
@@ -42,7 +43,7 @@ func TestCloseEchoNotFabricatedAfterProtocolError(t *testing.T) {
 			require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 			t.Cleanup(ws.Close)
 			if tc.stall {
-				gate.Store(true)
+				gate.Store(gateKill)
 			}
 			close(send)
 			require.Eventually(t, ws.closed.Load, 10*time.Second, time.Millisecond,
@@ -60,8 +61,11 @@ func malformedFramePeer(t *testing.T, send <-chan struct{}) *url.URL {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	done := make(chan struct{})
-	t.Cleanup(func() { <-done })
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		defer close(done)
@@ -74,7 +78,11 @@ func malformedFramePeer(t *testing.T, send <-chan struct{}) *url.URL {
 		if err := rawHandshake(br, conn); err != nil {
 			return
 		}
-		<-send
+		select {
+		case <-send:
+		case <-stop:
+			return
+		}
 		if _, err := conn.Write([]byte{0xC1, 0x00}); err != nil {
 			return
 		}
@@ -95,12 +103,18 @@ func readCloseFrame(br *bufio.Reader) (rawFrame, error) {
 	}
 }
 
-// gateWrites wraps the connection ws dials so that, once the returned flag is set, every write
-// to it blocks until the connection is closed, as a write to a peer that stopped reading
-// blocks on a full socket buffer. Call it before DialContext.
-func gateWrites(t *testing.T, ws *WSStat) *atomic.Bool {
+// Write gates for gateWrites.
+const (
+	gateOpen  int32 = iota // writes pass through
+	gateKill               // a write closes the conn and fails, as a write timeout's kill does
+	gateBlock              // a write blocks until the conn is closed, as on a full socket buffer
+)
+
+// gateWrites wraps the connection ws dials so that its writes follow the returned gate, which
+// starts open. Call it before DialContext.
+func gateWrites(t *testing.T, ws *WSStat) *atomic.Int32 {
 	t.Helper()
-	gate := &atomic.Bool{}
+	gate := &atomic.Int32{}
 	tr, ok := ws.httpClient.Transport.(*http.Transport)
 	require.True(t, ok)
 	dial := tr.DialContext
@@ -117,17 +131,22 @@ func gateWrites(t *testing.T, ws *WSStat) *atomic.Bool {
 // gatedConn is the net.Conn gateWrites installs.
 type gatedConn struct {
 	net.Conn
-	gate   *atomic.Bool
+	gate   *atomic.Int32
 	once   sync.Once
 	closed chan struct{}
 }
 
 func (c *gatedConn) Write(p []byte) (int, error) {
-	if c.gate.Load() {
+	switch c.gate.Load() {
+	case gateKill:
+		_ = c.Close()
+		return 0, net.ErrClosed
+	case gateBlock:
 		<-c.closed
 		return 0, net.ErrClosed
+	default:
+		return c.Conn.Write(p)
 	}
-	return c.Conn.Write(p)
 }
 
 func (c *gatedConn) Close() error {
@@ -136,61 +155,74 @@ func (c *gatedConn) Close() error {
 }
 
 // TestPingWriteTimeoutIsCause pins that a ping whose write times out is reported as the cause
-// of the connection it kills, rather than the read pump's net.ErrClosed fallout. The peer never
-// reads and both ends shrink their socket buffers, so a flood of pings soon fills them until
-// one ping write blocks and its timeout kills the connection under a live subscription.
+// of the connection it kills, rather than the read pump's net.ErrClosed fallout. The client's
+// socket writes block once the subscription is live, so the ping's write runs into its timeout.
 func TestPingWriteTimeoutIsCause(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	stop, peerDone := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() {
-		close(stop)
-		<-peerDone
-	})
-	t.Cleanup(func() { _ = ln.Close() }) // runs first, unblocking an Accept that never got a conn
-	go func() {
-		defer close(peerDone)
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		_ = conn.(*net.TCPConn).SetReadBuffer(1)
-		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
-			return
-		}
-		<-stop // hold the connection open without reading
-	}()
-
-	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+	target, _ := stallingPeer(t, 0, nil)
 	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond))
+	gate := gateWrites(t, ws)
 	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 	t.Cleanup(ws.Close)
-	shrinkWriteBuffer(t, ws)
 	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
 	require.NoError(t, err)
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for !ws.closed.Load() {
-			// Pace the flood: each ping's goroutine waits out its pong until the timeout.
-			ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
-			_ = ws.PingPongContext(ctx)
-			cancel()
-		}
-	}()
+	gate.Store(gateBlock)
+	require.ErrorIs(t, ws.PingPong(), context.DeadlineExceeded)
 	select {
 	case <-sub.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("no ping write ever stalled and tore down")
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription did not end after the ping timed out")
 	}
-	<-done
 
 	subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
 	require.ErrorIs(t, subErr, context.DeadlineExceeded)
 	assert.NotErrorIs(t, subErr, net.ErrClosed)
-	assert.ErrorContains(t, subErr, "failed to ping")
+	assert.ErrorContains(t, subErr, "failed to write control frame")
+}
+
+// TestRecordReadErrWaitsOutPing pins the ordering recordReadErr relies on: a ping in flight when
+// the read pump finds the conn closed may be the one whose timeout killed it, so recordReadErr
+// must wait for it to save its error and report that as the cause. Real I/O cannot hold a ping
+// between coder's kill and its save, so the test holds pingMu itself, waits until recordReadErr
+// is parked on it, and only then saves and releases.
+func TestRecordReadErrWaitsOutPing(t *testing.T) {
+	t.Run("ping", func(t *testing.T) {
+		ws := New()
+		ws.pingMu.RLock()
+		read := &wsRead{err: fmt.Errorf("failed to get reader: %w", net.ErrClosed)}
+		recorded := make(chan bool, 1)
+		go func() { recorded <- ws.recordReadErr(read) }()
+		require.Eventually(t, func() bool {
+			return len(recorded) == 1 ||
+				parkedOnLock("recordReadErr", "TestRecordReadErrWaitsOutPing")
+		}, 5*time.Second, time.Millisecond, "recordReadErr never ran")
+		require.Empty(t, recorded, "recordReadErr decided while a ping held its lock")
+
+		pingErr := fmt.Errorf("failed to ping: %w", context.DeadlineExceeded)
+		ws.pingErr.Store(&pingErr) // what the ping does before releasing
+		ws.pingMu.RUnlock()
+		require.True(t, <-recorded)
+		assert.Equal(t, pingErr, read.err)
+		assert.Equal(t, pingErr, ws.terminalErr())
+	})
+}
+
+// TestReadFrameHandshakeClosed pins readFrame's exemption for a read that finds the conn closed
+// once Close has begun: that is the closing handshake shutting the conn after taking any echo,
+// so the echo is not flagged lost. Before Close began the same failure is a local kill.
+func TestReadFrameHandshakeClosed(t *testing.T) {
+	for _, closing := range []bool{true, false} {
+		t.Run(map[bool]string{true: "closing", false: "open"}[closing], func(t *testing.T) {
+			conn, _, err := websocket.Dial(t.Context(), echoServerAddrWs.String(), nil)
+			require.NoError(t, err)
+			require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
+			ws := New()
+			ws.closed.Store(closing)
+			read := ws.readFrame(conn)
+			require.ErrorIs(t, read.err, net.ErrClosed)
+			assert.Equal(t, !closing, ws.closeEchoLost.Load())
+		})
+	}
 }
 
 // TestCloseEchoNotFabricatedByPeerPing pins the close-echo contract for a ping the peer sends
@@ -212,7 +244,7 @@ func TestCloseEchoNotFabricatedByPeerPing(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			target := pingOnClosePeer(t, tc.reply)
-			ws := New(WithTimeout(2*time.Second), WithCloseGrace(500*time.Millisecond))
+			ws := New(WithTimeout(2*time.Second), WithCloseGrace(200*time.Millisecond))
 			require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
 			t.Cleanup(ws.Close)
 			require.Eventually(t, func() bool { return len(ws.readChan) == cap(ws.readChan) },
