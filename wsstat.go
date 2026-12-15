@@ -188,9 +188,9 @@ type WSStat struct {
 	// ping's counterpart of writeMu for recordCloseEcho and recordReadErr. It is separate so
 	// that a pong wait does not hold up message writes.
 	pingMu sync.RWMutex
-	// pingErr is the timeout of the latest ping that timed out, cleared by one that completes.
-	// A ping whose write times out kills the connection, and the read pump reports it in place
-	// of the net.ErrClosed it then reads; a pong wait that times out leaves the conn alive.
+	// pingErr is the timeout of the latest ping that timed out. A ping whose write times out
+	// kills the connection, and the read pump reports it in place of the net.ErrClosed it then
+	// reads; a pong wait that times out leaves the conn alive, and its error unused.
 	pingErr atomic.Pointer[error]
 	// readMu is held by the read pump across a read and the flagging of what its failure
 	// reveals, the read side's counterpart of writeMu for recordCloseEcho.
@@ -999,9 +999,12 @@ func (ws *WSStat) PingPongContext(ctx context.Context) error {
 		// deadline (the pong wait runs under pingCtx alone). Both are recorded under
 		// pingMu, which the read pump waits out before reporting the kill's fallout.
 		ws.noteWriteEnd(pingCtx)
-		if err == nil {
-			ws.pingErr.Store(nil)
-		} else if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, net.ErrClosed) && pingCtx.Err() != nil {
+			// As in the write pump: coder can report the conn its timeout closed over the
+			// expired context when it sees both at once, so keep the deadline in the error.
+			err = fmt.Errorf("%w: %w", err, pingCtx.Err())
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
 			ws.closeEchoLost.Store(true)
 			ws.pingErr.Store(&err)
 		}
@@ -1054,8 +1057,9 @@ func CloseStatus(err error) int {
 // carrying it can lose the delivery race with teardown. It errs toward -1: once a write's or
 // ping's context has ended by the time it returned (even if the frame went out whole, or a
 // ping only timed out waiting for its pong), a control frame coder handles inside a read (such
-// as its pong reply) hit coder's own timeout, or a read found the connection killed locally
-// before the close began, an echo read only by the closing handshake is not reported. A kill
+// as its pong reply) hit coder's own timeout, or a read failed on anything but the peer's close
+// frame (a local kill before the close began, a malformed frame, a message over the read
+// limit), an echo read only by the closing handshake is not reported. A kill
 // that coder reports only as a closed connection while a close is already in progress (its own
 // control-frame timeout firing just as the frame went out) cannot be told apart from the close
 // and is not caught.
@@ -1297,7 +1301,8 @@ func (ws *WSStat) finalizeSubscriptions(finalErr error) {
 }
 
 // Close closes the WebSocket connection and cleans up the WSStat instance. Subscriptions it
-// ends report a nil SubscriptionStats.Error.
+// ends report a nil SubscriptionStats.Error. Once a close begins, pings from the peer are no
+// longer answered with a pong.
 // Sets result times: CloseDone
 func (ws *WSStat) Close() {
 	ws.callerClosed.Store(true)
