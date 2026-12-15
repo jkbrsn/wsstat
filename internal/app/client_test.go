@@ -41,7 +41,7 @@ func TestParseHeaders(t *testing.T) {
 func TestFormatPadding(t *testing.T) {
 	d := 5 * time.Millisecond
 	assert.Equal(t, "      5ms", formatPadLeft(d))
-	assert.Equal(t, "5ms     ", formatPadRight(d))
+	assert.Equal(t, "5ms       ", formatPadRight(d))
 }
 
 // TestHandleConnectionError checks error message classification.

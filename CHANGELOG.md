@@ -25,11 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text output labels the target host `Host:` at every verbosity (it was `URL:` or `Target:`), prints `Messages sent` only for `measure`, and under `-vv` also shows `Proxy:` and lists headers sorted by name. `check` text output starts with a `CHECK <url>` line (not under `-q`), and `ping` text output masks a password in the URL, as `check` does.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
 - (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
-- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a pump failure or the peer's close ended return `ErrClosed` wrapping that error instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds.
+- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a pump failure or the peer's close ended return `ErrClosed` wrapping that error instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds. A call already blocked when `Close`, the dial context, or a failed write ends the connection now also matches `ErrClosed`, still wrapping the cause (or `context.Canceled` when the connection context was canceled), instead of returning it unwrapped; a peer close or read error is still returned as-is first.
 - (lib) When the context passed to `Subscribe` hits its deadline, the subscription ends with `context.DeadlineExceeded` in `SubscriptionStats.Error`, as a `DialContext` deadline does; it used to report nil, like a cancel. Canceling that context still reports nil.
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
 - (ci) The release workflow runs only from `main`, and concurrent dispatches queue instead of racing on the tag.
+- Invalid-flag errors name the flag in one wording (`--count must be zero or greater`, `--output must be text, json, or raw`), and the `invalid settings:` prefix is gone; exit codes are unchanged.
 
 ### Deprecated
 
@@ -65,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (lib) A write that times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage` (so `MeasureText`), instead of the follow-on `failed to get reader: use of closed network connection` or `context canceled`.
 - The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
 - (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
+- The `-v` timing diagram keeps its columns aligned when cumulative times reach 100ms or more.
+- (lib) A `WriteMessage` before `DialContext` is dropped instead of queuing (which inflated the first RTT) or blocking forever with `WithBufferSize(0)`.
 
 ### Security
 

@@ -305,8 +305,10 @@ func TestCloseEchoNotFabricatedMidPing(t *testing.T) {
 // kills the connection; reads are unbounded, so the read bound cannot be what fires. Either the
 // read pump's failure starts the teardown, or a Close is already waiting out its grace behind
 // the stalled pong when the kill lands, racing the read pump's flag. The peer never echoes a
-// close, so any status but -1 is fabricated. The subtests run in parallel to share the 5s wait.
+// close, so any status but -1 is fabricated. The test and its subtests run in parallel to share
+// the 5s wait.
 func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
+	t.Parallel()
 	for _, closing := range []bool{false, true} {
 		name := map[bool]string{false: "pump-teardown", true: "close-in-flight"}[closing]
 		t.Run(name, func(t *testing.T) {
@@ -333,35 +335,48 @@ func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
 			ws.Close()
 			assert.Equal(t, -1, ws.ReceivedCloseStatus(),
 				"no close echo arrived; a pong write's timeout killed the connection")
+			// The peer's cleanup closes its own end, so check the client released its socket.
+			assert.ErrorIs(t, (*ws.netConn.Load()).SetDeadline(time.Time{}), net.ErrClosed,
+				"the teardown left the client socket open")
 		})
 	}
 }
 
 // pingFloodPeer starts a raw WebSocket peer that sends pings until its writes fail and never
 // reads, with its receive buffer shrunk so the client's pongs back up fast. It returns the time
-// of its last completed write, in Unix nanoseconds.
+// of its last completed write, in Unix nanoseconds. The client's kill does not reliably end
+// the flood: a client that closes with pongs still unsent and nothing left unread sends no RST,
+// and the peer, in retransmission backoff against the stalled client, may not hear of the close
+// for minutes. Cleanup closes the peer's end itself.
 func pingFloodPeer(t *testing.T) (*url.URL, *atomic.Int64) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	var lastWrite atomic.Int64
 	lastWrite.Store(time.Now().UnixNano())
+	accepted := make(chan net.Conn, 1)
 	done := make(chan struct{})
-	t.Cleanup(func() { <-done })
-	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(func() {
+		_ = ln.Close() // unblocks an Accept that never got a conn
+		if conn, ok := <-accepted; ok {
+			_ = conn.Close()
+		}
+		<-done
+	})
 	go func() {
 		defer close(done)
 		conn, err := ln.Accept()
 		if err != nil {
+			close(accepted)
 			return
 		}
-		defer func() { _ = conn.Close() }()
+		accepted <- conn
 		_ = conn.(*net.TCPConn).SetReadBuffer(1)
 		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
 			return
 		}
 		ping := append([]byte{0x89, 125}, make([]byte, 125)...)
-		// Blocks once the client stops reading; ends when the client's kill resets the conn.
+		// Blocks once the client stops reading; ends when cleanup closes the conn.
 		for {
 			if _, err := conn.Write(ping); err != nil {
 				return
