@@ -104,7 +104,7 @@ var ErrNormalClosure = errors.New("wsstat: connection closed by peer")
 Steps:
 
 1. `classifyReadErr`: wrap normal/going-away closes as `fmt.Errorf("%w: %w", ErrNormalClosure, err)` instead of passing raw coder errors through; keep the "unexpected close error" wrap for other statuses (consider a second sentinel `ErrUnexpectedClosure` so that class is also branchable).
-2. `ReadMessage`'s ctx-done branch: return `ErrClosed` instead of `ws.ctx.Err()`.
+2. ~~`ReadMessage`'s ctx-done branch: return `ErrClosed` instead of `ws.ctx.Err()`.~~ Done compatibly in v3: a read blocked at teardown returns `ErrClosed` wrapping the cause (or `ws.ctx.Err()`).
 3. `Subscribe`'s not-established check: return `ErrConnectionNotEstablished`.
 4. Audit remaining `errors.New` returns in the root package for the same treatment.
 5. Regression boundary: `TestReadMessageDoesNotMaskCloseError` and `TestCloseHandshakeStatus` in wsstat_test.go assert the current shapes — update them deliberately as part of this component, not incidentally.

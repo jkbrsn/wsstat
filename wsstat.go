@@ -272,6 +272,8 @@ type wsRead struct {
 	err         error
 	messageType int
 	at          time.Time // frame arrival, stamped in the read pump
+	// torn marks a read a teardown cut short; err is then the teardown's cause, if any.
+	torn bool
 }
 
 // wsWrite holds the data to be written to the WebSocket connection.
@@ -459,10 +461,8 @@ func (ws *WSStat) handleReadError(read *wsRead) {
 		// The read was cut short by a teardown, not by the peer: the caller closed, the dial
 		// context ended, or the write pump failed. The aborted read is not a subscription
 		// error; report the teardown's cause, if any, in its place.
-		if err := ws.terminalErr(); err != nil {
-			read.err = err
-		}
-		ws.finalizeSubscriptions(ws.terminalErr())
+		read.torn, read.err = true, ws.terminalErr()
+		ws.finalizeSubscriptions(read.err)
 	}
 	// Release a write pump waiting to tear down only once subscriptions have the error, and
 	// before the hand-off below, which can block on a full readChan.
@@ -1054,6 +1054,9 @@ func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
 	if msg == nil {
 		return 0, nil, ErrClosed
 	}
+	if msg.torn {
+		return msg.messageType, nil, closedErr(msg.err)
+	}
 	if msg.err != nil {
 		return msg.messageType, nil, classifyReadErr(msg.err)
 	}
@@ -1065,10 +1068,10 @@ func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
 
 // ReadMessage reads a message from the WebSocket connection and measures the round-trip time.
 // If an error occurs, it will be returned. Buffered messages and errors are returned first.
-// A call made once the connection is closed and the buffer is empty returns ErrClosed,
-// wrapping what ended the connection (a pump failure or the peer's close), if anything did;
-// a call already blocked when the connection ends returns that error unwrapped, or the
-// connection context's error.
+// Once the connection has ended and the buffer is empty, a call returns ErrClosed, wrapping
+// what ended the connection (a pump failure or the peer's close), if anything did; that holds
+// for a call already blocked when the connection ends, which may instead wrap the connection
+// context's error (context.Canceled after Close).
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	// Drain a buffered read/error first: readPump enqueues an inbound error and then closes,
@@ -1079,13 +1082,8 @@ func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	default:
 	}
 	if ws.closed.Load() {
-		// What ended the connection (a pump failure, the peer's close) stays visible, still
-		// matching ErrClosed so read-until-closed loops end. After the caller's own Close
-		// there is none.
-		if err := ws.terminalErr(); err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrClosed, classifyReadErr(err))
-		}
-		return 0, nil, ErrClosed
+		// After the caller's own Close nothing ended the connection: plain ErrClosed.
+		return 0, nil, closedErr(ws.terminalErr())
 	}
 	if ws.conn.Load() == nil {
 		return 0, nil, ErrConnectionNotEstablished
@@ -1093,13 +1091,24 @@ func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	select {
 	case <-ws.ctx.Done():
 		// A write failure tears down without a read to carry it; report it over the cancel.
-		if err := ws.terminalErr(); err != nil {
-			return 0, nil, classifyReadErr(err)
+		cause := ws.terminalErr()
+		if cause == nil {
+			cause = ws.ctx.Err()
 		}
-		return 0, nil, ws.ctx.Err()
+		return 0, nil, closedErr(cause)
 	case msg := <-ws.readChan:
 		return ws.handleRead(msg)
 	}
+}
+
+// closedErr is the error for a read on an ended connection: ErrClosed, wrapping cause (what
+// ended it, such as a pump failure or the peer's close) when there is one, so the cause stays
+// visible while read-until-closed loops still end on ErrClosed.
+func closedErr(cause error) error {
+	if cause == nil {
+		return ErrClosed
+	}
+	return fmt.Errorf("%w: %w", ErrClosed, classifyReadErr(cause))
 }
 
 // decodeRead unmarshals a successful read result as JSON, propagating any read error.
