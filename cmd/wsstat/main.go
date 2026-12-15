@@ -300,13 +300,13 @@ func buildMeasure(args []string) (*app.Client, *url.URL, error) {
 		return nil, nil, err
 	}
 	if *count < 1 {
-		return nil, nil, errors.New("count must be greater than 0")
+		return nil, nil, errors.New("--count must be greater than zero")
 	}
 	opts = append(opts, app.WithCount(*count))
 
 	client := app.NewClient(opts...)
 	if err := client.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("invalid settings: %w", err)
+		return nil, nil, err
 	}
 	return client, target, nil
 }
@@ -345,7 +345,7 @@ func buildStream(args []string) (*app.Client, *url.URL, error) {
 	}
 	set := setFlagNames(fs)
 	if *count < 0 {
-		return nil, nil, errors.New("count must be zero or greater")
+		return nil, nil, errors.New("--count must be zero or greater")
 	}
 	if *once {
 		if set["c"] || set["count"] {
@@ -373,7 +373,7 @@ func buildStream(args []string) (*app.Client, *url.URL, error) {
 
 	client := app.NewClient(opts...)
 	if err := client.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("invalid settings: %w", err)
+		return nil, nil, err
 	}
 	return client, target, nil
 }
@@ -412,7 +412,7 @@ func buildCheck(args []string) (*app.Client, *url.URL, error) {
 
 	client := app.NewClient(opts...)
 	if err := client.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("invalid settings: %w", err)
+		return nil, nil, err
 	}
 	return client, target, nil
 }
@@ -530,7 +530,7 @@ func buildPing(args []string) (pingConfig, error) {
 		return pingConfig{}, err
 	}
 	if *count < 0 {
-		return pingConfig{}, errors.New("count must be zero or greater")
+		return pingConfig{}, errors.New("--count must be zero or greater")
 	}
 	// --deadline is validated here (not in Validate) since it never reaches app.Client.
 	if *deadline < 0 {
@@ -540,7 +540,7 @@ func buildPing(args []string) (pingConfig, error) {
 
 	client := app.NewClient(opts...)
 	if err := client.Validate(); err != nil {
-		return pingConfig{}, fmt.Errorf("invalid settings: %w", err)
+		return pingConfig{}, err
 	}
 	return pingConfig{client: client, target: target, deadline: *deadline}, nil
 }

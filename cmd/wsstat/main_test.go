@@ -103,7 +103,7 @@ func TestErrorClassification(t *testing.T) {
 
 	t.Run("validation becomes exit 2", func(t *testing.T) {
 		var ce *cliError
-		require.ErrorAs(t, usageErr(errors.New("count must be greater than 0")), &ce)
+		require.ErrorAs(t, usageErr(errors.New("--count must be greater than zero")), &ce)
 		assert.Equal(t, exitUsage, ce.code)
 		assert.Empty(t, string(ce.output), "usage errors do not carry an output contract")
 	})

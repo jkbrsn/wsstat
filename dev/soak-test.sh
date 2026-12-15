@@ -441,15 +441,15 @@ reject "-t + --rpc-method"   "mutually exclusive"            -- "$B" -t a --rpc-
 reject "--timeout negative"  "zero or greater"               -- "$B" --timeout -1s -t hi "$WS_URL/echo"
 reject "--close-timeout neg" "zero or greater"               -- "$B" --close-timeout -1s -t hi "$WS_URL/echo"
 reject "--color invalid"     "auto, always, or never"        -- "$B" --color bogus -t hi "$WS_URL/echo"
-reject "measure -c 0"        "greater than 0"                -- "$B" -c 0 -t hi "$WS_URL/echo"
-reject "measure -c negative" "greater than 0"                -- "$B" -c -1 -t hi "$WS_URL/echo"
+reject "measure -c 0"        "greater than zero"                -- "$B" -c 0 -t hi "$WS_URL/echo"
+reject "measure -c negative" "greater than zero"                -- "$B" -c -1 -t hi "$WS_URL/echo"
 reject "no URL argument"     "exactly one URL"               -- "$B" -t hi
 reject "two URL arguments"   "exactly one URL"               -- "$B" -t hi "$WS_URL/echo" "$WS_URL/echo"
 reject "-o raw measure no msg" "requires --text or --rpc-method" -- "$B" -o raw "$WS_URL/echo"
 reject_code "-H empty name exits 2"  2 "header name must not be empty" -- "$B" -H ':v' -t hi "$WS_URL/echo"
 reject_code "unknown flag exits 2"   2 "^Error: flag provided but not defined" -- "$B" --bogus "$WS_URL/echo"
 reject_code "--resolve bad port exits 2" 2 'invalid port "x"' -- "$B" --resolve h:x:127.0.0.1 "$WS_URL/echo"
-reject_code "measure -c 0 exits 2"   2 "greater than 0" -- "$B" -c 0 -t hi "$WS_URL/echo"
+reject_code "measure -c 0 exits 2"   2 "greater than zero" -- "$B" -c 0 -t hi "$WS_URL/echo"
 
 section "REJECT: axis purity (text-only flags under -o json|raw)"
 for o in json raw; do

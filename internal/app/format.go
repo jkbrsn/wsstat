@@ -54,7 +54,7 @@ func ParseOutput(s string) (Output, error) {
 	case OutputText, OutputJSON, OutputRaw:
 		return o, nil
 	default:
-		return "", fmt.Errorf("output must be %q, %q, or %q",
+		return "", fmt.Errorf("--output must be %s, %s, or %s",
 			OutputText, OutputJSON, OutputRaw)
 	}
 }
@@ -68,6 +68,6 @@ func ParseBody(s string) (Body, error) {
 	case BodyAuto, BodyCompact:
 		return b, nil
 	default:
-		return "", fmt.Errorf("body must be %q or %q", BodyAuto, BodyCompact)
+		return "", fmt.Errorf("--body must be %s or %s", BodyAuto, BodyCompact)
 	}
 }
