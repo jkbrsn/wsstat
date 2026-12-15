@@ -9,29 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text when non-zero, `dropped` per subscription in JSON).
-- `stream -o json` emits per-frame subscription errors as `subscription_error` records on stdout instead of plain text on stderr, so the NDJSON stream is a complete record of the run. A normal or going-away close is no longer reported as a subscription error in any output mode; the summary still records it.
-- `-v`/`-vv` and JSON output (`target.tls.curve`, `target.tls.hello_retry_request`) report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest; `%+v` on a `Result` prints both.
+- `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text, `dropped` in JSON); library callers get `SubscriptionStats.Dropped` and `Subscription.Dropped()`.
+- `stream -o json` emits subscription errors as `subscription_error` records on stdout instead of plain text on stderr, and a normal or going-away close is no longer reported as a subscription error.
+- `-v`/`-vv` and JSON output report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest.
 - Releases publish static binaries for Linux (386, amd64, arm64), macOS (amd64, arm64) and Windows (386, amd64, arm64), named `wsstat-<tag>-<os>-<arch>`, plus a `SHA256SUMS` file; previously only a Linux/amd64 binary without checksums was published.
 - The snap is published for arm64 as well as amd64.
-- (lib) `SubscriptionStats.Dropped` and `Subscription.Dropped()` count frames discarded because the subscription's `Updates` buffer was full, so a slow consumer can detect the loss.
 
 ### Changed
 
-- `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or ends an unbounded run on anything other than a normal or going-away close; it used to exit 0. A run that received its `-c N` frames, or an unbounded stream closed normally, still exits 0.
-- `ping -w 0` is accepted and means no deadline, as the help says; only a negative `--deadline` is rejected.
-- Flag parse errors (an unknown flag, a malformed value) print one `Error:` line and a `Run 'wsstat <cmd> -h' for usage.` hint on stderr instead of the full usage text.
-- `check` against a peer that never answers the closing handshake finishes about 10s sooner: only the close-echo check waits the full `--close-timeout`; the other connections wait at most 500ms.
-- Text output labels the target host `Host:` at every verbosity (it was `URL:` or `Target:`), prints `Messages sent` only for `measure`, and under `-vv` also shows `Proxy:` and lists headers sorted by name. `check` text output starts with a `CHECK <url>` line (not under `-q`), and `ping` text output masks a password in the URL, as `check` does.
-- (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
-- (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
-- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a pump failure or the peer's close ended return `ErrClosed` wrapping that error instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds. A call already blocked when `Close`, the dial context, or a failed write ends the connection now also matches `ErrClosed`, still wrapping the cause (or `context.Canceled` when the connection context was canceled), instead of returning it unwrapped; a peer close or read error is still returned as-is first.
-- (lib) When the context passed to `Subscribe` hits its deadline, the subscription ends with `context.DeadlineExceeded` in `SubscriptionStats.Error`, as a `DialContext` deadline does; it used to report nil, like a cancel. Canceling that context still reports nil.
-- (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
-- (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
-- (ci) The release workflow runs only from `main`, and concurrent dispatches queue instead of racing on the tag.
-- (lib) Once `Close` or `CloseWith` begins, the connection no longer answers the peer's pings with pongs.
-- Invalid-flag errors name the flag in one wording (`--count must be zero or greater`, `--output must be text, json, or raw`), and the `invalid settings:` prefix is gone; exit codes are unchanged.
+- `stream` exits 1 when it ends before `-c N` frames arrived, or when an unbounded stream ends on anything other than a normal or going-away close; it used to exit 0.
+- Flag parse errors print one `Error:` line and a usage hint instead of the full usage text.
+- `check` against a peer that never answers the closing handshake finishes about 10s sooner.
+- Text output labels the target `Host:` at every verbosity, `check` text output starts with a `CHECK <url>` line, and `ping` masks a password in the URL as `check` does.
+- (lib) Minimum Go version is now 1.27.
+- (lib) `Result.MessageCount` reports the completed round trips when write and read counts differ (for example after an unsolicited server banner) instead of 0.
+- (lib) `ReadMessage` and `ReadMessageJSON` on a closed connection return `ErrClosed` wrapping the cause, instead of plain `ErrClosed` or the unwrapped cause.
+- (lib) A `Subscribe` context that hits its deadline ends the subscription with `context.DeadlineExceeded` instead of nil.
+- (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the release gets write access.
 
 ### Deprecated
 
@@ -39,37 +33,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `stream` text summaries show a server-initiated normal or going-away close as `Closed: 1000 (normal)` / `Closed: 1001 (going away)`, with the peer's close reason when it sent one, instead of an `Error:` line.
-- JSON payloads are no longer altered in text output, `-o json`, `-o raw --rpc-method` and `--file`: integers beyond float64 precision keep all their digits, `<`, `>` and `&` are no longer written as `\u003c`-style escapes (nor in other JSON records, such as `check` details), and object keys keep the server's order instead of being sorted.
-- When a host resolves to several addresses, the dial timeout is now shared across them instead of each attempt getting the full timeout, so an unreachable first address no longer consumes the whole budget before a working one is tried. The `tcp` timing (`tcp_connection` in JSON, `Result.TCPConnection` in the library) now times only the attempt that connected; the cumulative `TCPConnected` still includes the failed ones.
-- `stream -o json` exits 1 when writing a subscription summary fails, instead of exiting 0 with a truncated stream.
-- Text output exits 1 when writing to stdout fails (for example a full disk), as JSON and raw output already did, instead of exiting 0 with truncated output.
-- Ctrl-C and `ping --deadline` now end the connection with a WebSocket close frame (status 1000), so the server sees a normal closure instead of an abrupt disconnect (1006). A message still being written at that moment finishes first (within `--close-timeout`), and the close frame follows it.
-- `stream --once -q` no longer prints a blank line before the event.
-- A header with an empty name (`-H ':v'`) is rejected as a usage error (exit 2) when flags are parsed, instead of failing at connect time with exit 1.
-- `stream -q --summary-interval` no longer prints a blank line at each interval.
-- `ping -q` no longer prints a blank line before `STATS`, and `stream -v` shows `-` instead of `0ms` for the message RTT it does not measure.
-- `stream` against a peer that stops reading now reports the write that timed out as the subscription error and in the summary, instead of `failed to get reader: use of closed network connection`.
-- (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. A write still in flight when the context ends (`WriteMessage*`, `WriteMessageFragmented`, or a `PingPong` ping) finishes first, and the close frame follows it; `Close` waits for it at most the close grace. A `PingPongContext` context that ends mid-ping only cuts the pong wait short and does not drop the connection.
-- (lib) `ReceivedCloseStatus` no longer reports a close echo that never arrived (status 1000 by default) when the connection had already dropped: under a write cut off by its timeout (a message write via `WriteMessage*` or `WriteMessageFragmented`, a `PingPong` ping, or the pong the connection sends back to a peer's ping), by a local kill a read found before the close, or under a stalled protocol-error close sent in reply to a malformed peer frame; nor when the peer sends a ping while the closing handshake waits for its echo. After any other read failure that is not the peer's close frame (for example a malformed frame or a message over the read limit), it also reports no echo that only the closing handshake read.
-- (lib) A `WriteMessageFragmented` call that fails, for example by timing out, now always ends the connection and is reported as its cause (for example as the subscription error), as a failed `WriteMessage` is, instead of `use of closed network connection`.
-- (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer as delivered.
-- (lib) Auto-generated subscription IDs no longer collide with IDs a caller supplied earlier, which silently overwrote that subscription's stats.
-- (dev) `dev/smoke-test.sh` and `dev/soak-test.sh` pass against a mock on non-default ports set with `WS_URL`/`WSS_URL`, and stopping `dev/run.sh up` with SIGTERM no longer leaves a `sleep` process behind.
-- (lib) `WithTimeout` with zero or a negative duration now keeps the default 5s timeout instead of failing every dial, read and write, and `WithBufferSize` with a negative size is treated as 0 instead of panicking in `New`.
-- (lib) `ExtractResult` before a dial, or after a failed one, reports 0 for every phase that did not start or finish instead of negative durations and a `TotalTime` of about 56 years.
-- (lib) Retrying `DialContext` on the same instance after a failed dial no longer reports the failed attempt's DNS, TCP and TLS timings, which could come out negative.
-- (lib) `SubscribeOnce` returns a frame delivered just before the subscription ends on its own, instead of the `subscription closed before delivering a message` error.
-- (lib) `Subscription.Cancel` now always reports a nil `SubscriptionStats.Error`; a frame arriving while the cancel took effect could make it report `context canceled`.
-- (lib) Canceling the context passed to `DialContext` ends live subscriptions with a nil `SubscriptionStats.Error`, like `Cancel`, and no longer delivers the aborted read as an error message on `Updates`.
-- (lib) A caller's `Close` or `CloseWith` on a `WSStat` with a live subscription now always reports a nil `SubscriptionStats.Error`, matching `Cancel`; it used to report `context canceled` or the close-echo error depending on scheduling, and it no longer delivers the peer's close echo as an error message on `Updates` (so a racing `SubscribeOnce` reports the subscription closed, as with `Cancel`). A connection failure or server-initiated close still reports its error.
-- (lib) When the context passed to `DialContext` hits its deadline, live subscriptions end with exactly `context.DeadlineExceeded` and no error message on `Updates`; the aborted read used to be delivered, and the reported error text depended on scheduling.
-- (lib) A write that times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage` (so `MeasureText`), instead of the follow-on `failed to get reader: use of closed network connection` or `context canceled`.
+- JSON payloads are no longer altered in any output: large integers keep all their digits, `<`, `>` and `&` are not escaped, and object keys keep the server's order.
+- When a host resolves to several addresses, the dial timeout is shared across them, so an unreachable first address no longer consumes the whole budget; the `tcp` timing covers only the attempt that connected.
+- Ctrl-C, `ping --deadline`, and canceling the context passed to `DialContext` or `Measure*` close the connection with a close frame instead of dropping it (1006).
+- `stream` text summaries show a server's normal or going-away close as `Closed: 1000 (normal)` / `Closed: 1001 (going away)` instead of an `Error:` line.
+- Output write failures (for example a full disk) exit 1 instead of 0 with truncated output.
+- A write or ping that times out against a peer that stops reading is reported as the error (in `stream` summaries, `SubscriptionStats.Error` and `ReadMessage`) instead of `use of closed network connection`.
 - The snap's version drops the leading `v` (`3.4.1`, not `v3.4.1`), matching the release binaries.
-- (dev) `make build-all` fails when any OS/arch build fails; it used to report only the last one.
-- (lib) A `PingPong` ping whose write times out against a peer that stops reading is now the error reported by `SubscriptionStats.Error`, the error message on `Updates`, and `ReadMessage`, instead of the follow-on `failed to get reader: use of closed network connection`.
-- The `-v` timing diagram keeps its columns aligned when cumulative times reach 100ms or more.
-- (lib) A `WriteMessage` before `DialContext` is dropped instead of queuing (which inflated the first RTT) or blocking forever with `WithBufferSize(0)`.
+- (lib) `ReceivedCloseStatus` no longer reports a close echo that never arrived after the connection had already dropped.
+- (lib) Ending a subscription with `Cancel`, `Close`, or a canceled dial context reports a nil `SubscriptionStats.Error` regardless of timing, and a dial-context deadline reports `context.DeadlineExceeded`.
+- (lib) Subscription `MessageCount` and `ByteCount` no longer count frames dropped on a full `Updates` buffer.
+- (lib) Auto-generated subscription IDs no longer collide with caller-supplied IDs, which silently overwrote that subscription's stats.
+- (lib) `SubscribeOnce` returns a frame delivered just before the subscription ends instead of an error.
+- (lib) `ExtractResult` before a dial, after a failed one, or after a retried dial no longer reports negative or stale phase timings.
+- (lib) `WithTimeout` with a zero or negative duration keeps the default 5s timeout instead of failing every operation, and a negative `WithBufferSize` no longer panics.
+- (lib) A `WriteMessage` before `DialContext` is dropped instead of blocking forever with `WithBufferSize(0)` or inflating the first RTT.
 
 ### Security
 
