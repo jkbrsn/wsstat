@@ -895,6 +895,12 @@ func (ws *WSStat) WriteMessageFragmented(messageType int, fragments [][]byte) er
 	// starts once it is held, so waiting out a pump write does not spend it, and is the
 	// write's only bound, as in the write pump, so a connection context end does not cut it off.
 	ws.writeMu.Lock()
+	// A teardown that began while this waited for writeMu has already waited out the writes
+	// before its close frame; a message started now would be cut off by it.
+	if ws.closed.Load() {
+		ws.writeMu.Unlock()
+		return ErrClosed
+	}
 	writeCtx, cancel := context.WithTimeout(context.Background(), ws.timeout)
 	err := writeFragments(writeCtx, conn, messageType, fragments)
 	ws.noteWriteEnd(writeCtx)
@@ -1137,14 +1143,22 @@ func (ws *WSStat) ExtractResult() *Result {
 }
 
 // gracefulClose performs coder's two-way RFC 6455 closing handshake (write Close frame,
-// wait for the peer's echo), bounded by closeGrace. coder's Close blocks on a hard-coded
-// 5s wait for that echo (waitCloseHandshake); a write-only / non-echoing peer never echoes,
-// so on timeout the raw socket is forced shut, which unblocks coder's read and lets the
-// close goroutine return instead of stalling the full 5s.
+// wait for the peer's echo), bounded by closeGrace. It first waits out a message write in
+// flight, since coder hands the close frame the socket at the next frame boundary and would
+// cut a fragmented message short; that wait spends the same grace. coder's Close blocks on a
+// hard-coded 5s wait for the echo (waitCloseHandshake); a write-only / non-echoing peer never
+// echoes, so on timeout the raw socket is forced shut, which unblocks coder's read and write
+// and lets the close goroutine return instead of stalling the full 5s.
 func (ws *WSStat) gracefulClose(conn *websocket.Conn) {
 	status, reason := websocket.StatusNormalClosure, ""
 	if f := ws.closeFrame.Load(); f != nil {
 		status, reason = f.code, f.reason
+	}
+	timer := time.NewTimer(ws.closeGrace)
+	defer timer.Stop()
+	expired := !ws.awaitWriteIdle(timer.C)
+	if expired {
+		ws.forceShut()
 	}
 	closed := make(chan struct{})
 	var closeErr error
@@ -1155,21 +1169,47 @@ func (ws *WSStat) gracefulClose(conn *websocket.Conn) {
 			ws.log.Debug().Err(closeErr).Msg("close handshake")
 		}
 	}()
+	if expired {
+		<-closed
+		return
+	}
 
-	timer := time.NewTimer(ws.closeGrace)
 	select {
 	case <-closed:
-		timer.Stop()
 		// The handshake completed within grace: surface the peer's echo in case coder's
 		// internal close handshake consumed it before the read pump could observe it.
 		ws.recordCloseEcho(status, closeErr)
 	case <-timer.C:
-		ws.log.Debug().Dur("grace", ws.closeGrace).
-			Msg("close handshake timed out, forcing teardown")
-		if nc := ws.netConn.Load(); nc != nil {
-			_ = (*nc).Close()
-		}
+		ws.forceShut()
 		<-closed
+	}
+}
+
+// awaitWriteIdle waits until no message write holds writeMu, or until expire fires, and
+// reports whether the write finished in time. The wait runs in its own goroutine so teardown
+// never holds writeMu; a write still in flight at expiry ends once forceShut closes the
+// socket under it, releasing the goroutine.
+func (ws *WSStat) awaitWriteIdle(expire <-chan time.Time) bool {
+	idle := make(chan struct{})
+	go func() {
+		ws.writeMu.Lock()
+		close(idle)
+		ws.writeMu.Unlock()
+	}()
+	select {
+	case <-idle:
+		return true
+	case <-expire:
+		return false
+	}
+}
+
+// forceShut closes the raw socket once the close grace is spent.
+func (ws *WSStat) forceShut() {
+	ws.log.Debug().Dur("grace", ws.closeGrace).
+		Msg("close handshake timed out, forcing teardown")
+	if nc := ws.netConn.Load(); nc != nil {
+		_ = (*nc).Close()
 	}
 }
 
