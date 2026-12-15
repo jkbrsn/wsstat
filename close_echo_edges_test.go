@@ -130,3 +130,61 @@ func (c *gatedConn) Close() error {
 	c.once.Do(func() { close(c.closed) })
 	return c.Conn.Close()
 }
+
+// TestPingWriteTimeoutIsCause pins that a ping whose write times out is reported as the cause
+// of the connection it kills, rather than the read pump's net.ErrClosed fallout. The peer never
+// reads and both ends shrink their socket buffers, so a flood of pings soon fills them until
+// one ping write blocks and its timeout kills the connection under a live subscription.
+func TestPingWriteTimeoutIsCause(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	stop, peerDone := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-peerDone
+	})
+	t.Cleanup(func() { _ = ln.Close() }) // runs first, unblocking an Accept that never got a conn
+	go func() {
+		defer close(peerDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.(*net.TCPConn).SetReadBuffer(1)
+		if err := rawHandshake(bufio.NewReader(conn), conn); err != nil {
+			return
+		}
+		<-stop // hold the connection open without reading
+	}()
+
+	target := &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+	ws := New(WithTimeout(200*time.Millisecond), WithCloseGrace(200*time.Millisecond))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	shrinkWriteBuffer(t, ws)
+	sub, err := ws.Subscribe(t.Context(), SubscriptionOptions{})
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !ws.closed.Load() {
+			// Pace the flood: each ping's goroutine waits out its pong until the timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+			_ = ws.PingPongContext(ctx)
+			cancel()
+		}
+	}()
+	select {
+	case <-sub.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("no ping write ever stalled and tore down")
+	}
+	<-done
+
+	subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
+	require.ErrorIs(t, subErr, context.DeadlineExceeded)
+	assert.NotErrorIs(t, subErr, net.ErrClosed)
+	assert.ErrorContains(t, subErr, "failed to ping")
+}
