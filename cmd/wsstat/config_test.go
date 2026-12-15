@@ -64,7 +64,7 @@ func TestMeasureFlags(t *testing.T) {
 	t.Run("count below one rejected", func(t *testing.T) {
 		_, _, err := buildMeasure([]string{"-c", "0", "example.com"})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "count must be greater than 0")
+		assert.Contains(t, err.Error(), "--count must be greater than zero")
 	})
 
 	t.Run("text and rpc-method conflict", func(t *testing.T) {

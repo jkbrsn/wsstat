@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
 - (ci) The release workflow runs only from `main`, and concurrent dispatches queue instead of racing on the tag.
+- Invalid-flag errors name the flag in one wording (`--count must be zero or greater`, `--output must be text, json, or raw`), and the `invalid settings:` prefix is gone; exit codes are unchanged.
 
 ### Deprecated
 
