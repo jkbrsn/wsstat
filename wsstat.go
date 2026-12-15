@@ -170,11 +170,11 @@ type WSStat struct {
 	// with teardown. -1 until a close frame arrives (see ReceivedCloseStatus).
 	recvCloseStatus atomic.Int64
 	// closeEchoLost marks that a failed read (the bounded read's timeout, coder's internal
-	// pong write, a local kill before teardown) or a write's context end (a message or ping)
-	// tore the connection down: coder kills the conn when a read or write context ends, and
-	// its Close masks the resulting
-	// net.ErrClosed as nil, so a nil close error no longer implies the peer echoed;
-	// recordCloseEcho must not fabricate an echo from it.
+	// pong or protocol-error close write, a local kill before teardown) or a write's context
+	// end (a message or ping) tore the connection down: coder kills the conn when a read or
+	// write context ends, and its Close masks the resulting net.ErrClosed as nil, so a nil
+	// close error no longer implies the peer echoed; recordCloseEcho must not fabricate an
+	// echo from it.
 	closeEchoLost atomic.Bool
 	// pumpErr is the error that made a pump give up on the connection, first write wins. It is
 	// what subscriptions report when the resulting teardown ends them; nil when the connection
@@ -582,15 +582,20 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) *wsRead {
 		defer timer.Stop()
 	}
 	coderType, p, err := conn.Read(readCtx)
-	if err != nil && (timedOut.Load() || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, net.ErrClosed) && !ws.closed.Load()) {
-		// The read lost the connection under any later closing handshake: the bound's
-		// cancel or coder's own 5s timeout on a control frame it handles inside Read (such
-		// as the pong it writes back to a ping) kills the conn, whether or not a close is
-		// in flight, and a conn closed under a read before teardown began was killed
-		// locally (by a write's or control frame's timeout, even one that fired just as its
-		// frame went out). Close then gets net.ErrClosed masked as nil, which must not read
-		// as an echo.
+	// net.ErrClosed once Close has begun is the closing handshake shutting the conn itself,
+	// after taking the echo if one came.
+	handshakeClosed := errors.Is(err, net.ErrClosed) && ws.closed.Load() && !timedOut.Load()
+	if !handshakeClosed && err != nil && websocket.CloseStatus(err) == -1 {
+		// A read that failed on anything but the peer's close frame may have lost the
+		// connection under any later closing handshake: the bound's cancel or coder's own
+		// 5s timeout on a frame it writes inside Read (the pong it sends back to a ping,
+		// or the protocol-error close it sends on a malformed frame, whose stall coder
+		// masks) kills the conn, whether or not a close is in flight, and a conn closed
+		// under a read before teardown began was killed locally (by a write's or control
+		// frame's timeout, even one that fired just as its frame went out). Close then
+		// gets net.ErrClosed masked as nil, which must not read as an echo. Other failures
+		// (a message over the read limit) leave the conn alive, and are flagged too,
+		// erring toward reporting no echo.
 		ws.closeEchoLost.Store(true)
 	}
 	if timedOut.Load() && ws.ctx.Err() == nil && errors.Is(err, context.Canceled) {
