@@ -372,6 +372,55 @@ func TestPrintTimingResultsDiagram(t *testing.T) {
 	}
 }
 
+// TestPrintTimingResultsDiagramAlignment checks that every cumulative row's pipes land on the
+// same columns as the value row, however long the cumulative times get.
+func TestPrintTimingResultsDiagramAlignment(t *testing.T) {
+	totals := map[string]time.Duration{
+		"small":   200 * time.Microsecond,
+		"typical": 288979 * time.Microsecond,
+		"large":   1340652 * time.Microsecond,
+		"max":     9999999 * time.Microsecond,
+	}
+	pipes := func(line string) []int {
+		var cols []int
+		for i, r := range line {
+			if r == '|' {
+				cols = append(cols, i)
+			}
+		}
+		return cols
+	}
+	for _, scheme := range []string{"ws", "wss"} {
+		for name, d := range totals {
+			t.Run(scheme+"/"+name, func(t *testing.T) {
+				res := sampleTimingResult(t)
+				res.URL.Scheme = scheme
+				res.DNSLookupDone, res.TCPConnected = d, d
+				res.TLSHandshakeDone, res.WSHandshakeDone, res.TotalTime = d, d, d
+				client := &Client{mode: ModeMeasure, count: 1, verbosityLevel: 1,
+					colorMode: "never"}
+				output := captureOutput(t, client, func() error {
+					return client.PrintTimingResults(res.URL, &MeasurementResult{Result: res})
+				})
+				lines := strings.Split(strings.Trim(output, "\n"), "\n")
+				cum := 3 // DNS lookup, TCP connected, [TLS done,] WS done
+				if scheme == "wss" {
+					cum = 4
+				}
+				require.Len(t, lines, 3+cum+1, output)
+				vals := pipes(lines[1])
+				assert.Equal(t, vals, pipes(lines[2]), "spacer row\n%s", output)
+				for i := 0; i < cum; i++ {
+					// Cumulative row i holds the opening pipe and the last cum-i value pipes.
+					want := append([]int{vals[0]}, vals[len(vals)-(cum-i):]...)
+					assert.Equal(t, want, pipes(lines[3+i]), "row %d\n%s", i, output)
+				}
+				assert.Len(t, lines[0], len(lines[1])-1, output)
+			})
+		}
+	}
+}
+
 func TestPrintTimingResultsJSON(t *testing.T) {
 	base := sampleTimingResult(t)
 	client := &Client{

@@ -489,7 +489,7 @@ func (c *Client) MeasureLatency(
 // --once count of 1.
 func (c *Client) Validate() error {
 	if c.count < 0 {
-		return errors.New("count must be zero or greater")
+		return errors.New("--count must be zero or greater")
 	}
 
 	if len(c.textMessages) > 0 && c.rpcMethod != "" {
@@ -513,19 +513,19 @@ func (c *Client) Validate() error {
 		c.colorMode = "auto"
 	}
 	if c.colorMode != "auto" && c.colorMode != "always" && c.colorMode != "never" {
-		return errors.New("color must be \"auto\", \"always\", or \"never\"")
+		return errors.New("--color must be auto, always, or never")
 	}
 
 	if c.buffer < 0 {
-		return errors.New("buffer must be zero or greater")
+		return errors.New("--buffer must be zero or greater")
 	}
 
 	if c.summaryInterval < 0 {
-		return errors.New("summary-interval must be zero or greater")
+		return errors.New("--summary-interval must be zero or greater")
 	}
 
 	if c.sendDelay < 0 {
-		return errors.New("send-delay must be zero or greater")
+		return errors.New("--send-delay must be zero or greater")
 	}
 
 	if c.mode == ModePing {
@@ -541,7 +541,7 @@ func (c *Client) Validate() error {
 			return nil
 		}
 		if c.count > 1 {
-			return errors.New("count must be 0 or 1 when --once is set")
+			return errors.New("--count must be 0 or 1 with --once")
 		}
 		c.count = 1
 		return nil
