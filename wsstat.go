@@ -31,6 +31,9 @@ const (
 	// closes stay clean) yet below coder's hard-coded 5s, so a non-echoing peer cannot
 	// stall teardown for the full 5s.
 	defaultCloseGrace = 3 * time.Second
+	// maxCloseGrace is coder's hard-coded close-handshake cap. Close never waits longer, so
+	// the in-flight write drain that shares the grace cannot stretch it past this either.
+	maxCloseGrace = 5 * time.Second
 	// defaultChanBufferSize is the default size of read/write channels.
 	defaultChanBufferSize = 8
 	// defaultSubscriptionBufferSize is the default queue length for subscription deliveries.
@@ -1145,7 +1148,8 @@ func (ws *WSStat) ExtractResult() *Result {
 // gracefulClose performs coder's two-way RFC 6455 closing handshake (write Close frame,
 // wait for the peer's echo), bounded by closeGrace. It first waits out a message write in
 // flight, since coder hands the close frame the socket at the next frame boundary and would
-// cut a fragmented message short; that wait spends the same grace. coder's Close blocks on a
+// cut a fragmented message short; that wait spends the same grace, capped at maxCloseGrace
+// so WithCloseGrace's documented ceiling holds. coder's Close blocks on a
 // hard-coded 5s wait for the echo (waitCloseHandshake); a write-only / non-echoing peer never
 // echoes, so on timeout the raw socket is forced shut, which unblocks coder's read and write
 // and lets the close goroutine return instead of stalling the full 5s.
@@ -1154,7 +1158,7 @@ func (ws *WSStat) gracefulClose(conn *websocket.Conn) {
 	if f := ws.closeFrame.Load(); f != nil {
 		status, reason = f.code, f.reason
 	}
-	timer := time.NewTimer(ws.closeGrace)
+	timer := time.NewTimer(min(ws.closeGrace, maxCloseGrace))
 	defer timer.Stop()
 	expired := !ws.awaitWriteIdle(timer.C)
 	if expired {
