@@ -81,19 +81,19 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
   DNS Lookup    TCP Connection    TLS Handshake    WS Handshake  %16s
 |%s  |      %s  |     %s  |    %s  |      %s  |
 |           |                 |                |               |                 |
-|  DNS lookup:%s        |                |               |                 |
-|                 TCP connected:%s       |               |                 |
-|                                       TLS done:%s      |                 |
-|                                                        WS done:%s        |
+|  DNS lookup:%s      |                |               |                 |
+|                 TCP connected:%s     |               |                 |
+|                                       TLS done:%s    |                 |
+|                                                        WS done:%s      |
 -                                                                            Total:%s
 `
 	const wsPrintTemplate = `
   DNS Lookup    TCP Connection    WS Handshake  %16s
 |%s  |      %s  |    %s  |      %s  |
 |           |                 |               |                 |
-|  DNS lookup:%s        |               |                 |
-|                 TCP connected:%s      |                 |
-|                                       WS done:%s        |
+|  DNS lookup:%s      |               |                 |
+|                 TCP connected:%s    |                 |
+|                                       WS done:%s      |
 -                                                           Total:%s
 `
 
@@ -110,7 +110,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 			c.colorizeGreen(formatPadRight(result.TCPConnected)),
 			c.colorizeGreen(formatPadRight(result.TLSHandshakeDone)),
 			c.colorizeGreen(formatPadRight(result.WSHandshakeDone)),
-			c.colorizeOrange(formatPadRight(result.TotalTime)),
+			c.colorizeOrange(msString(result.TotalTime)+msUnit),
 		)
 	default:
 		// ws as default
@@ -123,7 +123,7 @@ func (c *Client) printTimingResultsTiered(result *wsstat.Result, u *url.URL, lab
 			c.colorizeGreen(formatPadRight(result.DNSLookupDone)),
 			c.colorizeGreen(formatPadRight(result.TCPConnected)),
 			c.colorizeGreen(formatPadRight(result.WSHandshakeDone)),
-			c.colorizeOrange(formatPadRight(result.TotalTime)),
+			c.colorizeOrange(msString(result.TotalTime)+msUnit),
 		)
 	}
 	fmt.Fprintln(w)
