@@ -835,3 +835,33 @@ func TestValidateCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestRunCheckProbeCloseGrace asserts that only the close-echo connection waits out the full
+// close grace against a peer that never echoes a close: the other connections cap theirs at
+// checkProbeCloseGrace. Here the subprotocol and deflate connections also reach a graceful
+// close (the no-pong and fragmentation failures kill theirs), so the full grace on every
+// connection costs at least 3x grace; capped, the run needs about grace plus 2s.
+func TestRunCheckProbeCloseGrace(t *testing.T) {
+	t.Parallel()
+	hold := func(w http.ResponseWriter, r *http.Request) {
+		conn, ok := rawUpgrade(w, r, nil)
+		if !ok {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+	}
+	target := newCheckServer(t, hold)
+	c := newCheckClientFast()
+	c.closeGrace = 2500 * time.Millisecond
+
+	start := time.Now()
+	report, err := c.RunCheck(t.Context(), target)
+	require.NoError(t, err)
+	took := time.Since(start)
+
+	assert.Equal(t, CheckWarn, entryByID(t, report, checkCloseEcho).Status)
+	assert.Less(t, took, 2*c.closeGrace+time.Second,
+		"probe connections waited out the full close grace")
+}
