@@ -612,6 +612,14 @@ func (ws *WSStat) readFrame(conn *websocket.Conn) *wsRead {
 	}
 }
 
+// onPing lets coder answer a peer's ping with a pong only until Close begins. Once our close
+// frame is out, coder refuses the pong with net.ErrClosed, which aborts its closing handshake's
+// wait for the echo, and its Close then masks that as nil, fabricating an echo that never came.
+// Skipping the pong keeps the handshake waiting for the real echo.
+func (ws *WSStat) onPing(context.Context, []byte) bool {
+	return !ws.closed.Load()
+}
+
 // awaitReadCause is the write pump's wait after a write lost its connection to something else:
 // the read pump, failing on the same closed connection, records the real cause before teardown
 // can mask it. Bounded, so a read pump stuck handing off its error cannot wedge the teardown.
@@ -753,6 +761,7 @@ func (ws *WSStat) DialContext(
 		Host:            hostOverride,
 		Subprotocols:    ws.subprotocols,
 		CompressionMode: compression,
+		OnPingReceived:  ws.onPing,
 	})
 	if err != nil {
 		// The pumps never started; release the caller's ctx and allow a retry on the same

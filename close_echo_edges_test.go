@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,18 +78,21 @@ func malformedFramePeer(t *testing.T, send <-chan struct{}) *url.URL {
 		if _, err := conn.Write([]byte{0xC1, 0x00}); err != nil {
 			return
 		}
-		for {
-			f, err := readRawFrame(br)
-			if err != nil {
-				return
-			}
-			if f.opcode == 0x8 {
-				_, _ = conn.Write(append([]byte{0x88, byte(len(f.payload))}, f.payload...))
-				return
-			}
+		if f, err := readCloseFrame(br); err == nil {
+			_, _ = conn.Write(append([]byte{0x88, byte(len(f.payload))}, f.payload...))
 		}
 	}()
 	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}
+}
+
+// readCloseFrame reads client frames until the first close frame, and returns it.
+func readCloseFrame(br *bufio.Reader) (rawFrame, error) {
+	for {
+		f, err := readRawFrame(br)
+		if err != nil || f.opcode == 0x8 {
+			return f, err
+		}
+	}
 }
 
 // gateWrites wraps the connection ws dials so that, once the returned flag is set, every write
@@ -187,4 +191,74 @@ func TestPingWriteTimeoutIsCause(t *testing.T) {
 	require.ErrorIs(t, subErr, context.DeadlineExceeded)
 	assert.NotErrorIs(t, subErr, net.ErrClosed)
 	assert.ErrorContains(t, subErr, "failed to ping")
+}
+
+// TestCloseEchoNotFabricatedByPeerPing pins the close-echo contract for a ping the peer sends
+// while our closing handshake waits for its echo. Once our close frame is out, coder refuses
+// the pong with net.ErrClosed, which ends the handshake's wait, and Close masks that as nil.
+// The read pump is parked on a full read buffer, so the handshake itself reads the ping. In
+// "silent" the peer never echoes, so any status but -1 is fabricated; in "echoed" it echoes
+// after the ping, which must still be recorded.
+func TestCloseEchoNotFabricatedByPeerPing(t *testing.T) {
+	ping, echo := []byte{0x89, 0x00}, []byte{0x88, 0x02, 0x03, 0xE8}
+	tests := []struct {
+		name  string
+		reply []byte
+		want  int
+	}{
+		{name: "silent", reply: ping, want: -1},
+		{name: "echoed", reply: slices.Concat(ping, echo), want: 1000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			target := pingOnClosePeer(t, tc.reply)
+			ws := New(WithTimeout(2*time.Second), WithCloseGrace(500*time.Millisecond))
+			require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+			t.Cleanup(ws.Close)
+			require.Eventually(t, func() bool { return len(ws.readChan) == cap(ws.readChan) },
+				2*time.Second, time.Millisecond, "read pump never filled its channel")
+			ws.Close()
+			assert.Equal(t, tc.want, ws.ReceivedCloseStatus())
+		})
+	}
+}
+
+// pingOnClosePeer starts a raw WebSocket peer that overfills the client's read channel, then
+// answers the client's close frame with the raw frames in reply. It holds the connection open
+// until the test ends.
+func pingOnClosePeer(t *testing.T, reply []byte) *url.URL {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		if err := rawHandshake(br, conn); err != nil {
+			return
+		}
+		for range defaultChanBufferSize + 4 {
+			if _, err := conn.Write([]byte{0x81, 0x02, 'h', 'i'}); err != nil {
+				return
+			}
+		}
+		if _, err := readCloseFrame(br); err != nil {
+			return
+		}
+		if _, err := conn.Write(reply); err != nil {
+			return
+		}
+		<-stop
+	}()
+	return &url.URL{Scheme: "ws", Host: ln.Addr().String()}
 }
