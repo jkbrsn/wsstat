@@ -22,10 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ping -w 0` is accepted and means no deadline, as the help says; only a negative `--deadline` is rejected.
 - Flag parse errors (an unknown flag, a malformed value) print one `Error:` line and a `Run 'wsstat <cmd> -h' for usage.` hint on stderr instead of the full usage text.
 - `check` against a peer that never answers the closing handshake finishes about 10s sooner: only the close-echo check waits the full `--close-timeout`; the other connections wait at most 500ms.
-- Text output labels the target host `Host:` at every verbosity (it was `URL:` or `Target:`), prints `Messages sent` only for `measure`, and under `-vv` also shows `Proxy:` and lists headers sorted by name. `check` text output starts with a `CHECK <url>` line.
+- Text output labels the target host `Host:` at every verbosity (it was `URL:` or `Target:`), prints `Messages sent` only for `measure`, and under `-vv` also shows `Proxy:` and lists headers sorted by name. `check` text output starts with a `CHECK <url>` line (not under `-q`), and `ping` text output masks a password in the URL, as `check` does.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
 - (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
-- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a failure ended return `ErrClosed` wrapping that failure instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds.
+- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a pump failure or the peer's close ended return `ErrClosed` wrapping that error instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds.
 - (lib) When the context passed to `Subscribe` hits its deadline, the subscription ends with `context.DeadlineExceeded` in `SubscriptionStats.Error`, as a `DialContext` deadline does; it used to report nil, like a cancel. Canceling that context still reports nil.
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.

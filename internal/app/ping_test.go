@@ -494,6 +494,17 @@ func TestPingSummaryOutput(t *testing.T) {
 		assert.True(t, strings.HasPrefix(out, "\nSTATS "), "got %q", out)
 	})
 
+	t.Run("text masks the URL password", func(t *testing.T) {
+		secret, err := url.Parse("wss://bob:hunter2@echo.test/ws")
+		require.NoError(t, err)
+		r := full()
+		r.Target = secret
+		c := &Client{output: OutputText, colorMode: "never"}
+		out := captureOutput(t, c, func() error { return c.printPingSummary(r) })
+		assert.Contains(t, out, "STATS wss://bob:xxxxx@echo.test/ws ")
+		assert.NotContains(t, out, "hunter2")
+	})
+
 	t.Run("quiet starts with STATS, no leading blank line", func(t *testing.T) {
 		c := &Client{output: OutputText, colorMode: "never", quiet: true}
 		out := captureOutput(t, c, func() error { return c.printPingSummary(full()) })

@@ -31,7 +31,7 @@ func (c *Client) printPingHeader(target *url.URL, result *wsstat.Result) error {
 		return nil
 	}
 	fmt.Fprintf(c.out(), "%s %s (%s)\n",
-		c.colorizeOrange("PING"), target.String(), dialTimingSummary(result))
+		c.colorizeOrange("PING"), target.Redacted(), dialTimingSummary(result))
 	// The header line is the dial breakdown, so it carries the same proxy caveat as measure
 	// mode's timings. The request-detail block below adds the Proxy line only under -v.
 	c.printWarnings(resultWarnings(result))
@@ -97,7 +97,7 @@ func (c *Client) printPingSummary(report *PingReport) error {
 		fmt.Fprintln(w)
 	}
 	fmt.Fprintf(w, "%s %s (%d sent, %d received, %s loss)\n",
-		c.colorizeOrange("STATS"), report.Target.String(),
+		c.colorizeOrange("STATS"), report.Target.Redacted(),
 		report.Sent, report.Received, c.colorizeLossPct(report.LossPct()))
 	if report.Received > 0 {
 		fmt.Fprintf(w, "rtt: min=%s avg=%s max=%s stddev=%s\n",
