@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -489,6 +490,118 @@ func TestWriteMessageFragmentedTimeoutIsCause(t *testing.T) {
 	subErr := ws.ExtractResult().Subscriptions[sub.ID].Error
 	require.ErrorIs(t, subErr, context.DeadlineExceeded)
 	assert.ErrorContains(t, subErr, "fragment")
+}
+
+// TestWritePumpExpiredWriteIsCause pins that a pump write whose own context had ended is
+// recorded as the connection's cause even when coder reports net.ErrClosed instead: its lock
+// select sees the dead conn and the expired context at once and picks either at random. The
+// read pump is parked on a full read buffer so only the write can see the kill, the conn is
+// closed under it, and the write starts with an already expired timeout; each iteration is a
+// fresh coin flip, so a write treated as mere fallout fails the test.
+func TestWritePumpExpiredWriteIsCause(t *testing.T) {
+	target := subscribeOnceServer(t, 2)
+	for i := range 20 {
+		ws := New(WithBufferSize(1), WithUnboundedReads())
+		require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+		// One reply fills readChan; the other parks the read pump handing it off.
+		ws.WriteMessage(TextMessage, []byte("a"))
+		require.Eventually(t, func() bool {
+			return len(ws.readChan) == 1 && goroutineParked(".deliverRead(", "[select")
+		}, 5*time.Second, time.Millisecond, "iteration %d: the read pump never parked", i)
+
+		require.NoError(t, ws.conn.Load().CloseNow())
+		// Under writeMu, so the write pump's earlier reads of timeout happen before this.
+		ws.writeMu.Lock()
+		ws.timeout = time.Nanosecond
+		ws.writeMu.Unlock()
+		ws.WriteMessage(TextMessage, []byte("b"))
+		require.Eventually(t, ws.closed.Load, 5*time.Second, time.Millisecond,
+			"iteration %d: the failed write never tore down", i)
+
+		err := readUntilClosed(t, ws)
+		require.ErrorIs(t, err, context.DeadlineExceeded, "iteration %d", i)
+		ws.Close()
+	}
+}
+
+// TestReadMessageAfterTeardown pins what ReadMessage reports once a teardown has drained its
+// buffer: ErrClosed wrapping the failure that ended the connection, so read-until-closed loops
+// still end, or plain ErrClosed when the caller's Close ended it.
+func TestReadMessageAfterTeardown(t *testing.T) {
+	t.Run("pump failure", func(t *testing.T) {
+		ws := New(WithTimeout(200*time.Millisecond), WithUnboundedReads())
+		require.NoError(t, ws.DialContext(t.Context(), stallingServer(t), http.Header{}))
+		t.Cleanup(ws.Close)
+		ws.WriteMessage(BinaryMessage, make([]byte, 32<<20))
+		require.Eventually(t, ws.closed.Load, 10*time.Second, time.Millisecond,
+			"the write never timed out")
+
+		err := readUntilClosed(t, ws)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.ErrorContains(t, err, "write")
+
+		// A Close after the failure does not hide it.
+		ws.Close()
+		assert.ErrorIs(t, readUntilClosed(t, ws), context.DeadlineExceeded)
+	})
+	t.Run("caller close", func(t *testing.T) {
+		ws := New()
+		require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
+		ws.Close()
+		assert.Equal(t, ErrClosed, readUntilClosed(t, ws))
+	})
+}
+
+// readUntilClosed drains ws with ReadMessage until it reports ErrClosed, and returns that error.
+func readUntilClosed(t *testing.T, ws *WSStat) error {
+	t.Helper()
+	for range 100 {
+		if _, _, err := ws.ReadMessage(); errors.Is(err, ErrClosed) {
+			return err
+		}
+	}
+	require.FailNow(t, "ReadMessage never reported ErrClosed")
+	return nil
+}
+
+// goroutineParked reports whether some goroutine running fn is parked in state, such as
+// "[select".
+func goroutineParked(fn, state string) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		header, _, _ := strings.Cut(g, "\n")
+		if strings.Contains(header, state) && strings.Contains(g, fn) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestCloseEchoNotFabricatedAfterLocalKill pins readFrame's flag for a read that loses its
+// connection to a local kill before teardown begins: the socket is shut under the read pump,
+// whose read fails with net.ErrClosed, and the teardown's closing handshake then runs on the
+// dead conn. coder masks the handshake's net.ErrClosed as nil, which must not read as an echo.
+func TestCloseEchoNotFabricatedAfterLocalKill(t *testing.T) {
+	target, _ := stallingPeer(t, 0, nil)
+	ws := New(WithUnboundedReads(), WithCloseGrace(time.Second))
+	require.NoError(t, ws.DialContext(t.Context(), target, http.Header{}))
+	t.Cleanup(ws.Close)
+	nc := ws.netConn.Load()
+	require.NotNil(t, nc)
+	require.NoError(t, (*nc).Close())
+	require.Eventually(t, ws.closed.Load, 5*time.Second, time.Millisecond,
+		"the failed read never tore down")
+	ws.Close()
+	assert.Equal(t, -1, ws.ReceivedCloseStatus(),
+		"no close echo arrived; the socket was killed under the read")
 }
 
 // TestReceivedCloseStatus dials the shared echo server, initiates a client close with code
