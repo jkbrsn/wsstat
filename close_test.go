@@ -308,8 +308,10 @@ func TestCloseEchoNotFabricatedMidPing(t *testing.T) {
 // kills the connection; reads are unbounded, so the read bound cannot be what fires. Either the
 // read pump's failure starts the teardown, or a Close is already waiting out its grace behind
 // the stalled pong when the kill lands, racing the read pump's flag. The peer never echoes a
-// close, so any status but -1 is fabricated. The subtests run in parallel to share the 5s wait.
+// close, so any status but -1 is fabricated. The test and its subtests run in parallel to share
+// the 5s wait.
 func TestCloseEchoNotFabricatedMidPong(t *testing.T) {
+	t.Parallel()
 	for _, closing := range []bool{false, true} {
 		name := map[bool]string{false: "pump-teardown", true: "close-in-flight"}[closing]
 		t.Run(name, func(t *testing.T) {
