@@ -190,7 +190,9 @@ type WSStat struct {
 	pingMu sync.RWMutex
 	// pingErr is the timeout of the latest ping that timed out. A ping whose write times out
 	// kills the connection, and the read pump reports it in place of the net.ErrClosed it then
-	// reads; a pong wait that times out leaves the conn alive, and its error unused.
+	// reads. A pong wait that times out leaves the conn alive but its error stays stored: if a
+	// later kill goes unrecorded (a write whose timeout fires just as its frame flushes returns
+	// nil), that stale ping timeout is reported as the cause.
 	pingErr atomic.Pointer[error]
 	// readMu is held by the read pump across a read and the flagging of what its failure
 	// reveals, the read side's counterpart of writeMu for recordCloseEcho.
