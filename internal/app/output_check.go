@@ -47,13 +47,17 @@ func (c *Client) PrintCheckResults(report *CheckReport) error {
 	return c.writeErr()
 }
 
-// printCheckText prints the grouped text report. Group headers are emitted as entries cross a
-// group boundary (entries arrive in canonical catalog order, grouped by prefix).
+// printCheckText prints the grouped text report under a "CHECK <url>" line, mirroring ping's
+// PING header. Group headers are emitted as entries cross a group boundary (entries arrive in
+// canonical catalog order, grouped by prefix).
 func (c *Client) printCheckText(report *CheckReport) {
 	w := c.out()
 	if c.quiet {
 		fmt.Fprintln(w, checkSummaryLine(report))
 		return
+	}
+	if report.Target != nil {
+		fmt.Fprintf(w, "%s %s\n", c.colorizeOrange("CHECK"), report.Target.Redacted())
 	}
 	c.printWarnings(checkWarnings(report))
 	group := ""

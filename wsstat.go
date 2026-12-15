@@ -649,29 +649,44 @@ func (ws *WSStat) writePump() {
 				return
 			}
 
-			// Start the timeout once writeMu is held, so waiting out a WriteMessageFragmented
-			// does not spend it and the write does not enter coder with an expired context.
-			ws.writeMu.Lock()
-			writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
-			err := conn.Write(writeCtx, toCoderType(write.messageType), write.data)
-			ws.noteWriteEnd(writeCtx)
-			cancel()
-			// A write failing with net.ErrClosed lost its connection to something else (the read
-			// bound's cancel, a teardown): that is fallout, not the cause. The write's own
-			// timeout surfaces as its context error.
-			if err != nil && !errors.Is(err, net.ErrClosed) && ws.recordPumpErr(err) {
-				// Report the failure while holding writeMu: the read pump may already be
-				// failing on the connection the write's timeout closed, and waits for this.
-				ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
-			}
-			ws.writeMu.Unlock()
-			if err != nil {
+			var err error
+			if fallout, err = ws.pumpWrite(conn, write); err != nil {
 				ws.log.Debug().Err(err).Msg("Failed to write message")
-				fallout = errors.Is(err, net.ErrClosed)
 				return
 			}
 		}
 	}
+}
+
+// pumpWrite writes one queued message for the write pump and records its failure as the
+// connection's cause. fallout reports a write that lost its connection to something else.
+func (ws *WSStat) pumpWrite(conn *websocket.Conn, write *wsWrite) (fallout bool, err error) {
+	// Start the timeout once writeMu is held, so waiting out a WriteMessageFragmented
+	// does not spend it and the write does not enter coder with an expired context.
+	ws.writeMu.Lock()
+	defer ws.writeMu.Unlock()
+	writeCtx, cancel := context.WithTimeout(ws.ctx, ws.timeout)
+	defer cancel()
+	err = conn.Write(writeCtx, toCoderType(write.messageType), write.data)
+	ws.noteWriteEnd(writeCtx)
+	// A write failing with net.ErrClosed lost its connection to something else (the read
+	// bound's cancel, a teardown): that is fallout, not the cause. Unless the write's own
+	// timeout had ended: coder can report a closed conn over the expired context when it
+	// sees both at once, so keep the deadline in the recorded cause. Check before cancel,
+	// which would end writeCtx regardless.
+	fallout = errors.Is(err, net.ErrClosed) && writeCtx.Err() == nil
+	if err == nil || fallout {
+		return fallout, err
+	}
+	if errors.Is(err, net.ErrClosed) {
+		err = fmt.Errorf("%w: %w", err, writeCtx.Err())
+	}
+	if ws.recordPumpErr(err) {
+		// Report the failure while holding writeMu: the read pump may already be failing on
+		// the connection the write's timeout closed, and waits for this.
+		ws.dispatchIncoming(&wsRead{err: err, at: time.Now()})
+	}
+	return false, err
 }
 
 // DialContext establishes a new WebSocket connection bound to ctx. Canceling ctx aborts a dial
@@ -1043,7 +1058,11 @@ func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
 }
 
 // ReadMessage reads a message from the WebSocket connection and measures the round-trip time.
-// If an error occurs, it will be returned.
+// If an error occurs, it will be returned. Buffered messages and errors are returned first.
+// A call made once the connection is closed and the buffer is empty returns ErrClosed,
+// wrapping what ended the connection (a pump failure or the peer's close), if anything did;
+// a call already blocked when the connection ends returns that error unwrapped, or the
+// connection context's error.
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	// Drain a buffered read/error first: readPump enqueues an inbound error and then closes,
@@ -1054,6 +1073,12 @@ func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	default:
 	}
 	if ws.closed.Load() {
+		// What ended the connection (a pump failure, the peer's close) stays visible, still
+		// matching ErrClosed so read-until-closed loops end. After the caller's own Close
+		// there is none.
+		if err := ws.terminalErr(); err != nil {
+			return 0, nil, fmt.Errorf("%w: %w", ErrClosed, classifyReadErr(err))
+		}
 		return 0, nil, ErrClosed
 	}
 	if ws.conn.Load() == nil {

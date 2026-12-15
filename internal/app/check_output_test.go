@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,11 +68,38 @@ func TestPrintCheckResultsText(t *testing.T) {
 		assert.Contains(t, out, "12ms")
 	})
 
+	t.Run("names the target first, password redacted", func(t *testing.T) {
+		withUser := *report
+		withUser.Target = &url.URL{
+			Scheme: "wss", User: url.UserPassword("bob", "hunter2"),
+			Host: "echo.example.com", Path: "/ws",
+		}
+		client := &Client{output: OutputText, colorMode: "never"}
+		out := captureOutput(t, client, func() error {
+			return client.PrintCheckResults(&withUser)
+		})
+		assert.True(t, strings.HasPrefix(out, "CHECK wss://bob:xxxxx@echo.example.com/ws\n"),
+			"got %q", out)
+		assert.NotContains(t, out, "hunter2")
+	})
+
+	t.Run("nil target omits the CHECK line", func(t *testing.T) {
+		noTarget := *report
+		noTarget.Target = nil
+		client := &Client{output: OutputText, colorMode: "never"}
+		out := captureOutput(t, client, func() error {
+			return client.PrintCheckResults(&noTarget)
+		})
+		assert.NotContains(t, out, "CHECK")
+		assert.Contains(t, out, "Handshake")
+	})
+
 	t.Run("quiet prints only the summary", func(t *testing.T) {
 		client := &Client{output: OutputText, colorMode: "never", quiet: true}
 		out := captureOutput(t, client, func() error {
 			return client.PrintCheckResults(report)
 		})
+		assert.NotContains(t, out, "CHECK")
 		assert.NotContains(t, out, "Handshake")
 		assert.NotContains(t, out, "101 upgrade")
 		assert.Contains(t, out, "4 passed, 1 warning, 1 failed, 1 skipped")

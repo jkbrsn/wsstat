@@ -403,7 +403,7 @@ func positionalURL(fs *flag.FlagSet) (*url.URL, error) {
 	}
 	target, err := parseWSURI(rest[0])
 	if err != nil {
-		return nil, fmt.Errorf("error parsing input URI: %w", err)
+		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
 	return target, nil
 }
@@ -416,7 +416,8 @@ func positionalErr(rest []string) error {
 	if len(rest) < 2 {
 		return base
 	}
-	if rest[0] == "measure" || rest[0] == "stream" {
+	switch rest[0] {
+	case modeMeasure, modeStream, modePing, modeCheck:
 		return fmt.Errorf("%w: the subcommand must come first: wsstat %s [options] <url>",
 			base, rest[0])
 	}

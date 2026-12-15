@@ -296,3 +296,13 @@ func TestPingUsageOmitsUnsupportedFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "not supported in ping mode")
 	}
 }
+
+// TestRemovedFlagSpelling pins the canonical dash count in the removed-flag message.
+func TestRemovedFlagSpelling(t *testing.T) {
+	t.Parallel()
+
+	err := buildDispatch([]string{"--format", "json", "example.com"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--format was removed in v3")
+	assert.Equal(t, "-s", flagDisplay("s"))
+}

@@ -124,6 +124,9 @@ const (
 	// checkDefaultCloseGrace mirrors the core's close-grace default when --close-timeout is
 	// unset, for the run-budget arithmetic below.
 	checkDefaultCloseGrace = 3 * time.Second
+	// checkProbeCloseGrace caps the close grace on the connections whose close echo is not
+	// under test, so a non-echoing peer costs well under the full grace per connection.
+	checkProbeCloseGrace = 500 * time.Millisecond
 	// checkConnCount is the number of WebSocket connections the catalog dials; each one's
 	// teardown can synchronously consume the full close grace against a non-echoing peer.
 	checkConnCount = 5
@@ -239,6 +242,21 @@ func (c *Client) checkOptions(extra ...wsstat.Option) []wsstat.Option {
 	return append(opts, extra...)
 }
 
+// probeOptions is checkOptions for every connection but the close-echo check's: their close
+// grace is capped at checkProbeCloseGrace, keeping a smaller --close-timeout.
+func (c *Client) probeOptions(extra ...wsstat.Option) []wsstat.Option {
+	grace := min(c.checkCloseGrace(), checkProbeCloseGrace)
+	return c.checkOptions(append(extra, wsstat.WithCloseGrace(grace))...)
+}
+
+// checkCloseGrace is the close grace the close-echo check runs with.
+func (c *Client) checkCloseGrace() time.Duration {
+	if c.closeGrace > 0 {
+		return c.closeGrace
+	}
+	return checkDefaultCloseGrace
+}
+
 // RunCheck executes the Tier 1 observational RFC 6455 catalog sequentially and always returns a
 // full report. A failed handshake on the first connection fails the dependent checks and skips
 // the rest of the run rather than storming an unreachable endpoint. The error return is reserved
@@ -256,10 +274,7 @@ func (c *Client) RunCheck(ctx context.Context, target *url.URL) (*CheckReport, e
 	// independent of the per-check timeout and would otherwise eat the budget of the
 	// remaining checks against a non-echoing peer.
 	to := c.checkTimeout()
-	grace := c.closeGrace
-	if grace <= 0 {
-		grace = checkDefaultCloseGrace
-	}
+	grace := c.checkCloseGrace()
 	runCtx, cancel := context.WithTimeout(ctx, checkRunBudgetFactor*to+checkConnCount*grace)
 	defer cancel()
 
@@ -291,7 +306,7 @@ func (c *Client) checkHandshake(
 	ctx context.Context, target *url.URL, header http.Header, b *checkBuilder,
 ) (bool, error) {
 	start := time.Now()
-	ws := wsstat.New(c.checkOptions()...)
+	ws := wsstat.New(c.probeOptions()...)
 	err := ws.DialContext(ctx, target, header)
 	// Recorded before the error paths: the proxy is resolved from the environment at the top of
 	// DialContext, so a run that never reaches a verdict still discloses how it was routed.
@@ -386,7 +401,7 @@ func (c *Client) checkSubprotocolEcho(
 	}
 	offered := append([]string{checkSubprotocolName}, c.subprotocols...)
 	start := time.Now()
-	ws := wsstat.New(c.checkOptions(wsstat.WithSubprotocols(offered))...)
+	ws := wsstat.New(c.probeOptions(wsstat.WithSubprotocols(offered))...)
 	if err := ws.DialContext(ctx, target, header); err != nil {
 		ws.Close()
 		took := time.Since(start)
@@ -429,7 +444,7 @@ func (c *Client) checkDeflateExtension(
 		return
 	}
 	start := time.Now()
-	ws := wsstat.New(c.checkOptions(wsstat.WithCompression(true))...)
+	ws := wsstat.New(c.probeOptions(wsstat.WithCompression(true))...)
 	if err := ws.DialContext(ctx, target, header); err != nil {
 		ws.Close()
 		took := time.Since(start)
@@ -591,7 +606,7 @@ func (c *Client) checkFragmentationTolerance(
 		return
 	}
 	start := time.Now()
-	ws := wsstat.New(c.checkOptions()...)
+	ws := wsstat.New(c.probeOptions()...)
 	if err := ws.DialContext(ctx, target, header); err != nil {
 		ws.Close()
 		if b.canceled(ctx, checkFragmentation, time.Since(start)) {

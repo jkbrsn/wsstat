@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -102,7 +103,7 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
-		assert.Contains(t, output, "URL")
+		assert.Contains(t, output, "Host: example.test\nIP:   192.0.2.1\n")
 		assert.NotContains(t, output, "Target")
 		assert.NotContains(t, output, "Request headers")
 	})
@@ -112,8 +113,9 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 		output := captureOutput(t, client, func() error {
 			return client.PrintRequestDetails(result)
 		})
-		assert.Contains(t, output, "Target")
-		assert.Contains(t, output, "Messages sent")
+		assert.Contains(t, output, "Host: example.test\n")
+		assert.NotContains(t, output, "Target")
+		assert.Contains(t, output, "Messages sent: 2")
 		assert.NotContains(t, output, "Request headers")
 	})
 
@@ -126,6 +128,124 @@ func TestPrintRequestDetailsVerbosityLevels(t *testing.T) {
 		assert.Contains(t, output, "Response headers")
 		assert.Contains(t, output, "Certificate")
 	})
+}
+
+// TestPrintRequestDetailsHostLabel pins one "Host" label for the hostname at every verbosity
+// (never the full URL, whose query string can carry tokens).
+func TestPrintRequestDetailsHostLabel(t *testing.T) {
+	res := sampleResult(t)
+	res.URL.RawQuery = "token=s3cr3t"
+	result := &MeasurementResult{Result: res}
+
+	tests := []struct {
+		name  string
+		level int
+		want  string
+	}{
+		{name: "default", level: 0, want: "Host: example.test\n"},
+		{name: "verbose", level: 1, want: "Host: example.test\n"},
+		{name: "very verbose", level: 2, want: "Target\n  Host: example.test\n  IP: 192.0.2.1\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{verbosityLevel: tc.level, colorMode: "never"}
+			output := captureOutput(t, client, func() error {
+				return client.PrintRequestDetails(result)
+			})
+			assert.Contains(t, output, tc.want)
+			assert.NotContains(t, output, "URL:")
+			assert.NotContains(t, output, "s3cr3t")
+		})
+	}
+}
+
+// TestPrintRequestDetailsMessagesSent asserts the round-trip count is reported only in measure
+// mode; stream and ping print the request details at dial time, before any message.
+func TestPrintRequestDetailsMessagesSent(t *testing.T) {
+	result := &MeasurementResult{Result: sampleResult(t)}
+	tests := []struct {
+		name string
+		mode Mode
+		want bool
+	}{
+		{name: "measure", mode: ModeMeasure, want: true},
+		{name: "stream", mode: ModeStream},
+		{name: "ping", mode: ModePing},
+	}
+	for _, tc := range tests {
+		for _, level := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/v%d", tc.name, level), func(t *testing.T) {
+				client := &Client{mode: tc.mode, verbosityLevel: level, colorMode: "never"}
+				output := captureOutput(t, client, func() error {
+					return client.PrintRequestDetails(result)
+				})
+				if tc.want {
+					assert.Contains(t, output, "Messages sent: 2")
+					return
+				}
+				assert.NotContains(t, output, "Messages sent")
+			})
+		}
+	}
+}
+
+func TestPrintRequestDetailsProxy(t *testing.T) {
+	res := sampleResult(t)
+	res.Proxy = "http://proxy.corp:8080"
+	result := &MeasurementResult{Result: res}
+
+	t.Run("v", func(t *testing.T) {
+		client := &Client{verbosityLevel: 1, colorMode: "never"}
+		output := captureOutput(t, client, func() error {
+			return client.PrintRequestDetails(result)
+		})
+		assert.Contains(t, output, "\nProxy: http://proxy.corp:8080\n")
+	})
+
+	t.Run("vv", func(t *testing.T) {
+		client := &Client{verbosityLevel: 2, colorMode: "never"}
+		output := captureOutput(t, client, func() error {
+			return client.PrintRequestDetails(result)
+		})
+		assert.Contains(t, output, "  IP: 198.51.100.2\n  Proxy: http://proxy.corp:8080\n")
+	})
+}
+
+// TestPrintRequestDetailsSortedHeaders asserts -vv headers print in key order (not Go's random
+// map order) while each header keeps its value order and masking.
+func TestPrintRequestDetailsSortedHeaders(t *testing.T) {
+	res := sampleResult(t)
+	res.RequestHeaders = http.Header{
+		"User-Agent":            {"wsstat"},
+		"Authorization":         {"Bearer s3cr3t"},
+		"Sec-Websocket-Key":     {"<hidden>"},
+		"Sec-Websocket-Version": {"13"},
+		"Accept":                {"b", "a"},
+	}
+	res.ResponseHeaders = http.Header{
+		"Upgrade":    {"websocket"},
+		"Connection": {"Upgrade"},
+		"Set-Cookie": {"session=def"},
+	}
+	result := &MeasurementResult{Result: res}
+	client := &Client{verbosityLevel: 2, colorMode: "never"}
+
+	// Repeat to defeat a lucky map iteration order.
+	for range 8 {
+		output := captureOutput(t, client, func() error {
+			return client.PrintRequestDetails(result)
+		})
+		assert.Contains(t, output, "Request headers\n"+
+			"  Accept: b, a\n"+
+			"  Authorization: [redacted]\n"+
+			"  Sec-Websocket-Key: <hidden>\n"+
+			"  Sec-Websocket-Version: 13\n"+
+			"  User-Agent: wsstat\n"+
+			"Response headers\n"+
+			"  Connection: Upgrade\n"+
+			"  Set-Cookie: [redacted]\n"+
+			"  Upgrade: websocket\n")
+	}
 }
 
 func TestPrintRequestDetailsMasksSecrets(t *testing.T) {
@@ -205,6 +325,51 @@ func TestPrintTimingResultsVerbosityLevels(t *testing.T) {
 		})
 		assert.Contains(t, output, "DNS Lookup    TCP Connection")
 	})
+}
+
+// TestPrintTimingResultsDiagram covers the -v timing diagram: an unmeasured RTT renders as "-"
+// rather than 0ms, only measure mode labels the column as a mean, and the header never runs past
+// the box.
+func TestPrintTimingResultsDiagram(t *testing.T) {
+	tests := []struct {
+		name      string
+		scheme    string
+		mode      Mode
+		msgs      int
+		rtt       time.Duration
+		wantLabel string
+		wantCell  string
+	}{
+		{name: "measure mean wss", scheme: "wss", mode: ModeMeasure, msgs: 3,
+			rtt: 50 * time.Millisecond, wantLabel: "Mean Message RTT", wantCell: "50ms  |\n"},
+		{name: "measure mean ws", scheme: "ws", mode: ModeMeasure, msgs: 3,
+			rtt: 50 * time.Millisecond, wantLabel: "Mean Message RTT", wantCell: "50ms  |\n"},
+		{name: "stream no rtt", scheme: "wss", mode: ModeStream, msgs: 3,
+			wantLabel: "Message RTT", wantCell: "       -  |\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := sampleTimingResult(t)
+			res.URL.Scheme = tc.scheme
+			res.MessageCount = tc.msgs
+			res.MessageRTT = tc.rtt
+			client := &Client{mode: tc.mode, count: 1, verbosityLevel: 1, colorMode: "never"}
+			output := captureOutput(t, client, func() error {
+				return client.PrintTimingResults(res.URL, &MeasurementResult{Result: res})
+			})
+			lines := strings.Split(strings.TrimPrefix(output, "\n"), "\n")
+			require.GreaterOrEqual(t, len(lines), 2)
+			header, row := lines[0], lines[1]
+			assert.True(t, strings.HasSuffix(header, " "+tc.wantLabel), "header %q", header)
+			if tc.wantLabel == "Message RTT" {
+				assert.NotContains(t, header, "Mean")
+			}
+			assert.Contains(t, output, tc.wantCell)
+			assert.NotContains(t, row, " 0ms")
+			// The label ends where its value column closes, like the other headers.
+			assert.Len(t, header, len(row)-1, "header %q vs row %q", header, row)
+		})
+	}
 }
 
 func TestPrintTimingResultsJSON(t *testing.T) {

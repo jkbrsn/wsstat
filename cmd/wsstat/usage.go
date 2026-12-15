@@ -125,14 +125,22 @@ func printOutputFlags(w io.Writer, mode string) {
 	default:
 		fmt.Fprintln(w, "  -q, --quiet                    suppress all output except the response")
 	}
-	fmt.Fprintln(w, "  -v, --verbose                  increase verbosity (level 1)")
-	fmt.Fprintln(w, "  -vv                            increase verbosity (level 2)")
-	fmt.Fprintln(w, "      --show-secrets             show sensitive header values in -vv (masked by default)")
+	if mode == modeCheck {
+		// Check prints the same at -vv as -v, so the -vv and --show-secrets lines are hidden.
+		fmt.Fprintln(w, "  -v, --verbose                  show per-check detail and timing")
+	} else {
+		fmt.Fprintln(w, "  -v, --verbose                  increase verbosity (level 1)")
+		fmt.Fprintln(w, "  -vv                            increase verbosity (level 2)")
+		fmt.Fprintln(w, "      --show-secrets             show sensitive header values in -vv (masked by default)")
+	}
 	fmt.Fprintln(w, "      --color <string>           color output: auto, always, never [default: auto]")
 	fmt.Fprintln(w)
-	if noPayload {
+	switch {
+	case mode == modeCheck:
+		fmt.Fprintln(w, "  Note: -q, -v apply only to -o text; -o json is schema-stable.")
+	case noPayload:
 		fmt.Fprintln(w, "  Note: --show-secrets, -q, -v, -vv apply only to -o text; -o json is schema-stable.")
-	} else {
+	default:
 		fmt.Fprintln(w, "  Note: --body, --clip, --show-secrets, -q, -v, -vv apply only to -o text; -o json is schema-stable.")
 	}
 	fmt.Fprintln(w, "        NO_COLOR (any value) in the environment forces color off under --color auto.")

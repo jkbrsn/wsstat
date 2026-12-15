@@ -21,8 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stream` exits 1 when the stream ends without an interrupt before `-c N` frames arrived, or ends an unbounded run on anything other than a normal or going-away close; it used to exit 0. A run that received its `-c N` frames, or an unbounded stream closed normally, still exits 0.
 - `ping -w 0` is accepted and means no deadline, as the help says; only a negative `--deadline` is rejected.
 - Flag parse errors (an unknown flag, a malformed value) print one `Error:` line and a `Run 'wsstat <cmd> -h' for usage.` hint on stderr instead of the full usage text.
+- `check` against a peer that never answers the closing handshake finishes about 10s sooner: only the close-echo check waits the full `--close-timeout`; the other connections wait at most 500ms.
+- Text output labels the target host `Host:` at every verbosity (it was `URL:` or `Target:`), prints `Messages sent` only for `measure`, and under `-vv` also shows `Proxy:` and lists headers sorted by name. `check` text output starts with a `CHECK <url>` line (not under `-q`), and `ping` text output masks a password in the URL, as `check` does.
 - (lib) Minimum Go version is now 1.27 (`go 1.27` in `go.mod`).
 - (lib) `Result.MessageCount` now reports the completed round trips, min(timed writes, timed reads), when the counts differ (for example after an unsolicited server banner) instead of dropping to 0. `MessageRTT` stays 0 in that case.
+- (lib) Once buffered reads are drained, `ReadMessage` and `ReadMessageJSON` on a connection that a pump failure or the peer's close ended return `ErrClosed` wrapping that error instead of plain `ErrClosed`; `errors.Is(err, ErrClosed)` still holds.
 - (lib) When the context passed to `Subscribe` hits its deadline, the subscription ends with `context.DeadlineExceeded` in `SubscriptionStats.Error`, as a `DialContext` deadline does; it used to report nil, like a cancel. Canceling that context still reports nil.
 - (ci) Third-party GitHub Actions are pinned to commit SHAs, and only the job that publishes the GitHub release gets `contents: write`; everything else runs read-only.
 - (ci) CI and the release workflow share one reusable quality-gates workflow, CI also runs the dev-stack smoke suite, and `CI Summary` now fails unless every gate passed.
@@ -43,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stream --once -q` no longer prints a blank line before the event.
 - A header with an empty name (`-H ':v'`) is rejected as a usage error (exit 2) when flags are parsed, instead of failing at connect time with exit 1.
 - `stream -q --summary-interval` no longer prints a blank line at each interval.
+- `ping -q` no longer prints a blank line before `STATS`, and `stream -v` shows `-` instead of `0ms` for the message RTT it does not measure.
 - `stream` against a peer that stops reading now reports the write that timed out as the subscription error and in the summary, instead of `failed to get reader: use of closed network connection`.
 - (lib) Canceling, or reaching the deadline of, the context passed to `DialContext` or the `Measure*` functions now closes an established connection with the closing handshake (bounded by `WithCloseGrace`) instead of dropping the socket without a close frame. This is best effort: a write still in flight when the context ends is cut off and drops the connection without a close frame. A `PingPongContext` context that ends while the ping is being written no longer drops the connection either.
 - (lib) `ReceivedCloseStatus` no longer reports a close echo that never arrived (status 1000 by default) when the connection had already dropped: under a write cut off by its timeout or a context end (a message write via `WriteMessage*` or `WriteMessageFragmented`, a `PingPong` ping, or the pong the connection sends back to a peer's ping), or by a local kill a read found before the close.
