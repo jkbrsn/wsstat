@@ -43,6 +43,8 @@ func TestWriteBeforeDialDropped(t *testing.T) {
 
 		result := ws.ExtractResult()
 		assert.Equal(t, 1, result.MessageCount)
+		// Unpaired ledgers would zero MessageRTT: the dropped write recorded no timing.
+		assert.Positive(t, result.MessageRTT)
 	})
 }
 

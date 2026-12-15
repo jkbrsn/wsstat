@@ -1068,10 +1068,10 @@ func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
 
 // ReadMessage reads a message from the WebSocket connection and measures the round-trip time.
 // If an error occurs, it will be returned. Buffered messages and errors are returned first.
-// Once the connection has ended and the buffer is empty, a call returns ErrClosed, wrapping
-// what ended the connection (a pump failure or the peer's close), if anything did; that holds
-// for a call already blocked when the connection ends, which may instead wrap the connection
-// context's error (context.Canceled after Close).
+// A read error (a peer close, a read timeout) is returned as-is, once. After that, or once
+// Close, the dial context, or a failed write ends the connection, a call returns ErrClosed,
+// wrapping what ended it, if anything did; a call already blocked then may instead wrap the
+// connection context's error (context.Canceled after Close).
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessage() (int, []byte, error) {
 	// Drain a buffered read/error first: readPump enqueues an inbound error and then closes,
