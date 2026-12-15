@@ -656,8 +656,14 @@ reject "HTTP_PROXY is dialed for a proxied host" "proxyconnect" \
 ok "NO_PROXY exempts the host" \
 	-- env HTTP_PROXY=http://127.0.0.1:1 NO_PROXY=mock \
 	"$B" -t hi --resolve "$MOCK_RESOLVE" "$MOCK_URL/echo"
-ok "loopback is exempt from HTTP_PROXY" \
-	-- env HTTP_PROXY=http://127.0.0.1:1 "$B" -t hi "$WS_URL/echo"
+# Go exempts only loopback hosts from the proxy, so the row needs WS_URL to name one.
+case "$WS_URL" in
+	*://localhost[:/]* | *://localhost | *://127.* | *://\[::1\]*)
+		ok "loopback is exempt from HTTP_PROXY" \
+			-- env HTTP_PROXY=http://127.0.0.1:1 "$B" -t hi "$WS_URL/echo"
+		;;
+	*) S "loopback is exempt from HTTP_PROXY" "WS_URL host is not loopback" ;;
+esac
 
 # ===========================================================================
 section "EFFECT: TLS verification posture"
