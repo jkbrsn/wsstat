@@ -7,17 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-16
+
 ### Added
 
-- `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text, `dropped` in JSON); library callers get `SubscriptionStats.Dropped` and `Subscription.Dropped()`.
+- `stream` summaries report frames dropped because the delivery buffer was full (`Dropped (buffer full): N` in text, `dropped` in JSON). Library callers get `SubscriptionStats.Dropped` and `Subscription.Dropped()`.
 - `stream -o json` emits subscription errors as `subscription_error` records on stdout instead of plain text on stderr, and a normal or going-away close is no longer reported as a subscription error.
 - `-v`/`-vv` and JSON output report the negotiated TLS key-exchange group and whether the server sent a HelloRetryRequest.
-- Releases publish static binaries for Linux (386, amd64, arm64), macOS (amd64, arm64) and Windows (386, amd64, arm64), named `wsstat-<tag>-<os>-<arch>`, plus a `SHA256SUMS` file; previously only a Linux/amd64 binary without checksums was published.
+- Releases publish static binaries for Linux (386, amd64, arm64), macOS (amd64, arm64) and Windows (386, amd64, arm64), named `wsstat-<tag>-<os>-<arch>`, plus a `SHA256SUMS` file. Previously only a Linux/amd64 binary without checksums was published.
 - The snap is published for arm64 as well as amd64.
 
 ### Changed
 
-- `stream` exits 1 when it ends before `-c N` frames arrived, or when an unbounded stream ends on anything other than a normal or going-away close; it used to exit 0.
+- `stream` exits 1 when it ends before `-c N` frames arrived, or when an unbounded stream ends on anything other than a normal or going-away close. It used to exit 0.
 - Flag parse errors print one `Error:` line and a usage hint instead of the full usage text.
 - `check` against a peer that never answers the closing handshake finishes about 10s sooner.
 - Text output labels the target `Host:` at every verbosity, `check` text output starts with a `CHECK <url>` line, and `ping` masks a password in the URL as `check` does.
@@ -34,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - JSON payloads are no longer altered in any output: large integers keep all their digits, `<`, `>` and `&` are not escaped, and object keys keep the server's order.
-- When a host resolves to several addresses, the dial timeout is shared across them, so an unreachable first address no longer consumes the whole budget; the `tcp` timing covers only the attempt that connected.
+- When a host resolves to several addresses, the dial timeout is shared across them, so an unreachable first address no longer consumes the whole budget. The `tcp` timing covers only the attempt that connected.
 - Ctrl-C, `ping --deadline`, and canceling the context passed to `DialContext` or `Measure*` close the connection with a close frame instead of dropping it (1006).
 - `stream` text summaries show a server's normal or going-away close as `Closed: 1000 (normal)` / `Closed: 1001 (going away)` instead of an `Error:` line.
 - Output write failures (for example a full disk) exit 1 instead of 0 with truncated output.
@@ -246,7 +248,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - (CLI) New option `--resolve`, allowing for direct IP targeting rather than DNS resolution.
 
-[Unreleased]: https://github.com/jkbrsn/wsstat/compare/v3.4.1...HEAD
+[Unreleased]: https://github.com/jkbrsn/wsstat/compare/v3.5.0...HEAD
+[3.5.0]: https://github.com/jkbrsn/wsstat/compare/v3.4.1...v3.5.0
 [3.4.1]: https://github.com/jkbrsn/wsstat/compare/v3.4.0...v3.4.1
 [3.4.0]: https://github.com/jkbrsn/wsstat/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/jkbrsn/wsstat/compare/v3.2.0...v3.3.0
