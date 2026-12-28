@@ -401,6 +401,8 @@ func TestSubscriptionSurvivesIdleBeyondTimeout(t *testing.T) {
 }
 
 func TestSubscriptionSurvivesLateFirstFrame(t *testing.T) {
+	// Not parallel: Subscribe must land inside the 150ms read bound, which load could use up.
+	//
 	// Regression: the read pump reaches its first bounded read before the dialer's caller can
 	// Subscribe, so the bound used to be armed from a stale "no subscription active" snapshot
 	// and fire regardless. Its cancel tears down the whole coder connection, so a subscription
@@ -731,6 +733,7 @@ func TestSubscriptionCountsDroppedFrames(t *testing.T) {
 }
 
 func TestSubscriptionDecodeErrorDoesNotLeak(t *testing.T) {
+	t.Parallel()
 	// A decode error on a frame a subscription never matched must not be delivered to it;
 	// only the claiming subscription sees a frame (and its decode error).
 	ws := New()
@@ -1418,6 +1421,7 @@ func TestCloseHandshakeStatus(t *testing.T) {
 // peer. coder's Conn.Close waits up to a hard-coded 5s for the peer's Close echo; wsstat
 // bounds that wait to closeGrace and forces the socket shut, so teardown stays prompt.
 func TestCloseGraceBound(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -2521,6 +2525,7 @@ func TestSubscriptionDialCancelReportsNilError(t *testing.T) {
 // error, and the write pump, failing on the closed connection, must still tear down so later
 // writes return instead of blocking on a pump-less write channel.
 func TestWritesReturnAfterPeerCloseWithFullReadBuffer(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {

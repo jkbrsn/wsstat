@@ -49,6 +49,7 @@ func TestMeasurePingNegativeCount(t *testing.T) {
 // TestMeasureTextWriteFailure pins that a write timing out against a peer that never reads is
 // reported as the write failure, not as the read pump's follow-on error on the dead connection.
 func TestMeasureTextWriteFailure(t *testing.T) {
+	// Not parallel, for the same reason as TestCloseEchoNotFabricatedMidWrite.
 	target := stallingServer(t)
 	for i := range 3 {
 		_, _, err := MeasureText(t.Context(), target, []string{strings.Repeat("a", 32<<20)},
@@ -62,6 +63,7 @@ func TestMeasureTextWriteFailure(t *testing.T) {
 // reads the read deadline fires first and closes the connection under the stalled write, so
 // the read timeout is the cause, not the write's closed-connection fallout.
 func TestMeasureTextReadBoundBeatsStalledWrite(t *testing.T) {
+	// Not parallel, for the same reason as TestCloseEchoNotFabricatedMidWrite.
 	target := stallingServer(t)
 	for i := range 3 {
 		_, _, err := MeasureText(t.Context(), target, []string{strings.Repeat("a", 32<<20)},
@@ -94,6 +96,7 @@ func nonUpgradingURL(t *testing.T, handler http.HandlerFunc) *url.URL {
 // refused port, a plain-HTTP endpoint that fails the handshake, and a dial timeout against a
 // slow server. Each must return a non-nil wrapped error and a nil Result.
 func TestMeasureDialErrors(t *testing.T) {
+	t.Parallel()
 	refused, err := url.Parse("ws://127.0.0.1:1/echo")
 	require.NoError(t, err)
 
