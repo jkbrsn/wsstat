@@ -232,6 +232,7 @@ func TestReadFrameHandshakeClosed(t *testing.T) {
 // "silent" the peer never echoes, so any status but -1 is fabricated; in "echoed" it echoes
 // after the ping, which must still be recorded.
 func TestCloseEchoNotFabricatedByPeerPing(t *testing.T) {
+	t.Parallel()
 	ping, echo := []byte{0x89, 0x00}, []byte{0x88, 0x02, 0x03, 0xE8}
 	tests := []struct {
 		name  string

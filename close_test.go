@@ -57,6 +57,7 @@ func TestCloseStatus(t *testing.T) {
 // handshake: coder's Close masks that teardown (net.ErrClosed) as nil, which used to be read
 // as "peer echoed the status we sent", fabricating a 1000 echo that never arrived.
 func TestCloseEchoNotFabricatedOnReadTimeout(t *testing.T) {
+	// Not parallel: the close must begin inside the 100ms read bound, which load could use up.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
@@ -141,6 +142,7 @@ func TestCloseEchoNotFabricatedAfterReadTimeout(t *testing.T) {
 // dial context is canceled; the cancel does not cut a write off, so teardown follows the write
 // in flight. The peer never echoes a close, so any status but -1 is fabricated.
 func TestCloseEchoNotFabricatedMidWrite(t *testing.T) {
+	// Not parallel: writing tens of MiB would starve parallel tests that must dial inside 100ms.
 	big := make([]byte, 64<<20)
 	small := make([]byte, 8<<10)
 	pump := func(ws *WSStat) { ws.WriteMessage(BinaryMessage, big) }
@@ -252,6 +254,7 @@ func stallingPeer(t *testing.T, n int64, then func(r io.Reader)) (*url.URL, <-ch
 // the closing handshake then runs on a dead conn. The peer never echoes a close, so any status
 // but -1 is fabricated.
 func TestCloseEchoNotFabricatedMidPing(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	stop, peerDone := make(chan struct{}), make(chan struct{})
@@ -577,7 +580,8 @@ func readUntilClosed(t *testing.T, ws *WSStat) error {
 }
 
 // goroutineParked reports whether some goroutine running fn is parked in state, such as
-// "[select".
+// "[select". It sees every goroutine in the process, so a test that uses it must not overlap
+// one that can park fn in the same state.
 func goroutineParked(fn, state string) bool {
 	buf := make([]byte, 1<<20)
 	for {
@@ -787,6 +791,7 @@ func TestCloseWith(t *testing.T) {
 // closes an established connection with the closing handshake rather than dropping the socket:
 // the peer must observe a normal closure, and the client its echo.
 func TestDialContextEndClosesGracefully(t *testing.T) {
+	// Not parallel: the dial must finish before its context ends, which load could prevent.
 	// Both end the context only once the read pump is blocked on the idle connection.
 	const after = 100 * time.Millisecond
 	tests := []struct {
