@@ -27,17 +27,19 @@ func (c *closeNotifyConn) Close() error {
 }
 
 // abandonDial dials target on ws and cancels the dial while its TCP connect is held up, so
-// DialContext returns with the dial goroutine still running. Closing release lets the connect
+// DialContext returns with the dial goroutine still running. Calling release lets the connect
 // go through; finished is closed once net/http has dropped the late connection. Later dials
 // connect at once.
 func abandonDial(
 	t *testing.T, ws *WSStat, target *url.URL,
-) (release chan struct{}, finished <-chan struct{}) {
+) (release func(), finished <-chan struct{}) {
 	t.Helper()
 	orig := dialContext
 	t.Cleanup(func() { dialContext = orig })
 
-	dialing, release := make(chan struct{}), make(chan struct{})
+	dialing, released := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release) // a failed assertion must not strand the dial goroutine
 	late := &closeNotifyConn{done: make(chan struct{})}
 	var once sync.Once
 	dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -49,7 +51,7 @@ func abandonDial(
 		}
 		late.Conn = conn
 		close(dialing)
-		<-release
+		<-released
 		return late, nil
 	}
 
@@ -79,7 +81,7 @@ func TestAbandonedDialDoesNotTouchResult(t *testing.T) {
 				defer ws.Close()
 				release, finished := abandonDial(t, ws, target)
 
-				close(release)
+				release()
 				read(ws)
 				<-finished
 
@@ -108,7 +110,7 @@ func TestAbandonedDialDoesNotTouchRetry(t *testing.T) {
 	require.NoError(t, ws.DialContext(t.Context(), echoServerAddrWs, http.Header{}))
 	before, conn := ws.ExtractResult(), ws.netConn.Load()
 
-	close(release)
+	release()
 	<-finished
 
 	after := ws.ExtractResult()
