@@ -2242,11 +2242,11 @@ func TestDialWithAddressesSplitsTimeout(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				dialed := stubDial(t)
 				begin := time.Now()
-				timings := &wsTimings{dialStart: begin.Add(-tc.spent)}
-				result := &Result{}
+				ws := New()
+				attempt := &dialAttempt{ws: ws, start: begin.Add(-tc.spent)}
 				target := dialTarget{host: "example.test", port: "80", addrs: tc.addrs}
 				conn, err := dialWithAddresses(
-					t.Context(), "tcp", target, tc.timeout, timings, result, nil, nil)
+					t.Context(), "tcp", target, tc.timeout, attempt, nil)
 				elapsed := time.Since(begin)
 				assert.Equal(t, tc.wantElapsed, elapsed)
 				assert.Len(t, *dialed, tc.wantAttempts)
@@ -2258,9 +2258,9 @@ func TestDialWithAddressesSplitsTimeout(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.NoError(t, conn.Close())
-				assert.Equal(t, []string{good}, result.IPs)
-				assert.Equal(t, tc.wantElapsed, timings.tcpStart.Sub(begin))
-				assert.Equal(t, timings.tcpStart, timings.tcpConnected,
+				assert.Equal(t, []string{good}, ws.result.IPs)
+				assert.Equal(t, tc.wantElapsed, ws.timings.tcpStart.Sub(begin))
+				assert.Equal(t, ws.timings.tcpStart, ws.timings.tcpConnected,
 					"TCPConnection must exclude the failed attempts")
 			})
 		})
