@@ -22,7 +22,7 @@ seconds-not-minutes character.
 RSV, masking) is unexported and there is no client-side hijack. Tier 2 therefore needs a
 raw transport path — manual HTTP/1.1 upgrade plus a minimal hand-rolled RFC 6455 frame
 codec over the raw `net.Conn`. wsstat already captures that conn post-TLS
-(`captureNetConn`, `wsstat.go`), so the dial/TLS/timing instrumentation is reusable, but
+(`WSStat.netConn`, `wsstat.go`), so the dial/TLS/timing instrumentation is reusable, but
 the codec and a parallel read path are a substantial new layer — roughly the size of the
 entire Tier 1 change. That cost is the main reason this may never be built.
 

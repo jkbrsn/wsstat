@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- (lib) A dial that times out or is canceled no longer races with `ExtractResult` and `Close`, or overwrites the timings, addresses and TLS state of a retry on the same instance.
+
 ## [3.5.0] - 2026-12-16
 
 ### Added

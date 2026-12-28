@@ -118,7 +118,9 @@ type WSStat struct {
 	httpClient *http.Client
 	timings    *wsTimings
 	result     *Result
-	resultMu   sync.Mutex // guards calculateResultLocked, the ExtractResult copy, and closeDone
+	// resultMu guards calculateResultLocked, the ExtractResult copy, closeDone, and what a
+	// dialAttempt records.
+	resultMu sync.Mutex
 
 	readChan  chan *wsRead
 	writeChan chan *wsWrite
@@ -261,18 +263,9 @@ func New(opts ...Option) *WSStat {
 		defaultSubscriptionBuffer: defaultSubscriptionBufferSize,
 	}
 	ws.recvCloseStatus.Store(-1)
-	// Built after ws so the transport can hand the raw conn back via captureNetConn.
-	ws.httpClient = newHTTPClient(
-		result, timings, cfg.tlsConfig, cfg.timeout, cfg.resolves, ws.captureNetConn,
-	)
+	ws.httpClient = newHTTPClient(cfg.tlsConfig, cfg.timeout, cfg.resolves)
 
 	return ws
-}
-
-// captureNetConn stores the raw transport connection so Close can force the socket
-// shut if the peer never echoes the closing handshake.
-func (ws *WSStat) captureNetConn(c net.Conn) {
-	ws.netConn.Store(&c)
 }
 
 // wsRead holds the data read from the WebSocket connection.
@@ -306,9 +299,51 @@ type wsTimings struct {
 	mu sync.Mutex // Protects messageWrites and messageReads
 }
 
-// resetDial clears what a previous, failed dial on this instance recorded, so a retry
-// that fails earlier than the last attempt does not report that attempt's stamps.
-func (ws *WSStat) resetDial() {
+// dialAttempt is one DialContext call's handle for recording what its dial measures. net/http
+// detaches the dial from the request, so a dial goroutine can outlive the call that started it;
+// record then drops what it still reports, keeping it out of the result and of a later attempt.
+type dialAttempt struct {
+	ws    *WSStat
+	start time.Time
+	ended bool // guarded by ws.resultMu
+}
+
+// attemptKey is the context key that carries the *dialAttempt to the transport's dial functions.
+type attemptKey struct{}
+
+// attemptFrom returns the attempt beginDial stored in ctx.
+func attemptFrom(ctx context.Context) *dialAttempt {
+	//revive:disable-next-line:unchecked-type-assertion beginDial always sets it
+	return ctx.Value(attemptKey{}).(*dialAttempt)
+}
+
+// record runs fn under resultMu, unless the attempt has ended.
+func (a *dialAttempt) record(fn func(ws *WSStat)) {
+	a.ws.resultMu.Lock()
+	defer a.ws.resultMu.Unlock()
+	if !a.ended {
+		fn(a.ws)
+	}
+}
+
+// dnsDone records the end of the DNS lookup.
+func (a *dialAttempt) dnsDone() {
+	now := time.Now()
+	a.record(func(ws *WSStat) { ws.timings.dnsLookupDone = now })
+}
+
+// end stops the attempt from recording anything further.
+func (a *dialAttempt) end() {
+	a.ws.resultMu.Lock()
+	defer a.ws.resultMu.Unlock()
+	a.ended = true
+}
+
+// beginDial starts a dial attempt and returns it with the context to dial under. It clears
+// what a previous, failed dial on this instance recorded, so a retry that fails earlier than the
+// last attempt does not report that attempt's stamps.
+// Sets times: dialStart
+func (ws *WSStat) beginDial() (context.Context, *dialAttempt) {
 	ws.resultMu.Lock()
 	defer ws.resultMu.Unlock()
 	ws.timings.dnsLookupDone = time.Time{}
@@ -318,6 +353,9 @@ func (ws *WSStat) resetDial() {
 	ws.timings.wsHandshakeDone = time.Time{}
 	ws.result.IPs = nil
 	ws.result.TLSState = nil
+	ws.timings.dialStart = time.Now()
+	attempt := &dialAttempt{ws: ws, start: ws.timings.dialStart}
+	return context.WithValue(ws.ctx, attemptKey{}, attempt), attempt
 }
 
 // calculateResultLocked calculates the durations of each phase of the WebSocket connection
@@ -761,9 +799,8 @@ func (ws *WSStat) DialContext(
 	if ws.compress {
 		compression = websocket.CompressionContextTakeover
 	}
-	ws.resetDial()
-	ws.timings.dialStart = time.Now()
-	conn, resp, err := websocket.Dial(ws.ctx, targetURL.String(), &websocket.DialOptions{
+	dialCtx, attempt := ws.beginDial()
+	conn, resp, err := websocket.Dial(dialCtx, targetURL.String(), &websocket.DialOptions{
 		HTTPClient:      ws.httpClient,
 		HTTPHeader:      headers,
 		Host:            hostOverride,
@@ -771,6 +808,7 @@ func (ws *WSStat) DialContext(
 		CompressionMode: compression,
 		OnPingReceived:  ws.onPing,
 	})
+	attempt.end()
 	if err != nil {
 		// The pumps never started; release the caller's ctx and allow a retry on the same
 		// instance, which installs a fresh connection context.
@@ -1445,15 +1483,12 @@ type dialTarget struct {
 
 // newHTTPClient builds the instrumented *http.Client that coder's websocket.Dial uses to
 // run the handshake. The transport's DialContext/DialTLSContext carry the per-phase timing
-// instrumentation for the DNS, TCP, and TLS phases.
+// instrumentation for the DNS, TCP, and TLS phases, recorded on the context's dialAttempt.
 // Sets timings: dnsLookupDone, tcpConnected, tlsHandshakeDone.
 func newHTTPClient(
-	result *Result,
-	timings *wsTimings,
 	tlsConf *tls.Config,
 	timeout time.Duration,
 	resolves map[string]string,
-	capture func(net.Conn),
 ) *http.Client {
 	transport := &http.Transport{
 		Proxy:             http.ProxyFromEnvironment,
@@ -1468,16 +1503,18 @@ func newHTTPClient(
 		TLSClientConfig: tlsConf,
 
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			target, err := resolveDialTargets(ctx, addr, timings, resolves)
+			attempt := attemptFrom(ctx)
+			target, err := resolveDialTargets(ctx, addr, attempt, resolves)
 			if err != nil {
 				return nil, err
 			}
 
-			return dialWithAddresses(ctx, network, target, timeout, timings, result, nil, capture)
+			return dialWithAddresses(ctx, network, target, timeout, attempt, nil)
 		},
 
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			target, err := resolveDialTargets(ctx, addr, timings, resolves)
+			attempt := attemptFrom(ctx)
+			target, err := resolveDialTargets(ctx, addr, attempt, resolves)
 			if err != nil {
 				return nil, err
 			}
@@ -1503,14 +1540,17 @@ func newHTTPClient(
 					return nil, errors.Join(err, tlsConn.Close())
 				}
 
-				timings.tlsHandshakeDone = time.Now()
+				done := time.Now()
 				state := tlsConn.ConnectionState()
-				result.TLSState = &state
+				attempt.record(func(ws *WSStat) {
+					ws.timings.tlsHandshakeDone = done
+					ws.result.TLSState = &state
+				})
 
 				return tlsConn, nil
 			}
 
-			return dialWithAddresses(ctx, network, target, timeout, timings, result, wrap, capture)
+			return dialWithAddresses(ctx, network, target, timeout, attempt, wrap)
 		},
 	}
 
@@ -1563,7 +1603,7 @@ func proxyForTargetVia(
 func resolveDialTargets(
 	ctx context.Context,
 	addr string,
-	timings *wsTimings,
+	attempt *dialAttempt,
 	resolves map[string]string,
 ) (dialTarget, error) {
 	host, port, err := net.SplitHostPort(addr)
@@ -1574,7 +1614,7 @@ func resolveDialTargets(
 	// Check for DNS override first
 	key := net.JoinHostPort(strings.ToLower(host), port)
 	if overrideIP, ok := resolves[key]; ok {
-		timings.dnsLookupDone = time.Now()
+		attempt.dnsDone()
 		return dialTarget{
 			host:  host,
 			port:  port,
@@ -1588,7 +1628,7 @@ func resolveDialTargets(
 		return dialTarget{}, err
 	}
 
-	timings.dnsLookupDone = time.Now()
+	attempt.dnsDone()
 	if len(addrs) == 0 {
 		return dialTarget{}, fmt.Errorf("no addresses found for %s", host)
 	}
@@ -1602,10 +1642,8 @@ func dialWithAddresses(
 	network string,
 	target dialTarget,
 	timeout time.Duration,
-	timings *wsTimings,
-	result *Result,
+	attempt *dialAttempt,
 	wrap func(net.Conn) (net.Conn, error),
-	capture func(net.Conn),
 ) (net.Conn, error) {
 	// The addresses are tried in order, so one budget covers them all: each attempt gets an
 	// even share of what remains, the way net.Dialer splits its own deadline. A blackholed
@@ -1613,11 +1651,7 @@ func dialWithAddresses(
 	// budget runs from the start of the request, as the http.Client timeout that ends the
 	// handshake does: net/http detaches the dial context from the request, so ctx carries
 	// no deadline on that path. A direct caller's ctx deadline still clamps it.
-	begin := timings.dialStart
-	if begin.IsZero() {
-		begin = time.Now()
-	}
-	deadline := begin.Add(timeout)
+	deadline := attempt.start.Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
@@ -1642,17 +1676,18 @@ func dialWithAddresses(
 			continue
 		}
 
-		timings.tcpStart = start
-		timings.tcpConnected = time.Now()
-		// Record the actually-connected address. Overwritten per attempt so the value
-		// reflects the IP whose connection is ultimately returned.
-		result.IPs = []string{ip}
-
-		// Capture the raw conn (not the TLS wrapper) so Close can force the underlying
-		// socket shut; closing it unblocks coder's read regardless of the TLS layer.
-		if capture != nil {
-			capture(netConn)
-		}
+		connected := time.Now()
+		attempt.record(func(ws *WSStat) {
+			ws.timings.tcpStart = start
+			ws.timings.tcpConnected = connected
+			// Record the actually-connected address. Overwritten per attempt so the value
+			// reflects the IP whose connection is ultimately returned.
+			ws.result.IPs = []string{ip}
+			// Capture the raw conn (not the TLS wrapper) so Close can force the underlying
+			// socket shut if the peer never echoes the closing handshake; closing it unblocks
+			// coder's read regardless of the TLS layer.
+			ws.netConn.Store(&netConn)
+		})
 
 		if wrap == nil {
 			return netConn, nil
