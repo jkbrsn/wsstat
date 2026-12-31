@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A redirect answer to the WebSocket handshake is no longer followed: every command and `DialContext` fail with an error naming the status and target, and `check` fails the handshake. Following it skewed the timings and sent custom headers to the target, even from `wss://` to `ws://`.
+
 ### Fixed
 
 - (lib) A dial that times out or is canceled no longer races with `ExtractResult` and `Close`, or overwrites the timings, addresses and TLS state of a retry on the same instance.
