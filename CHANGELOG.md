@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--rpc-method` with `-c N` sends ids 1 to N instead of the same id in every request.
 - (lib) `MeasureJSON` returns an error for a message that cannot be encoded, instead of waiting for a response to it.
+- A redirect answer to the WebSocket handshake is no longer followed: every command and `DialContext` fail with an error naming the status and target, and `check` fails the handshake. Following it skewed the timings and sent custom headers to the target, even from `wss://` to `ws://`.
 
 ### Fixed
 
