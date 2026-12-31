@@ -312,7 +312,7 @@ func (c *Client) subscriptionPayload() (int, []byte, error) {
 		return wsstat.TextMessage, []byte(c.textMessages[0]), nil
 	}
 	if c.rpcMethod != "" {
-		req := buildRPCRequest(c.rpcMethod, c.rpcVersion)
+		req := buildRPCRequest(c.rpcMethod, c.rpcVersion, 1)
 		payload, err := json.Marshal(req)
 		if err != nil {
 			return 0, nil, fmt.Errorf("failed to marshal subscription payload: %w", err)

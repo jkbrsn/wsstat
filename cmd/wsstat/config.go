@@ -77,7 +77,7 @@ func registerCommon(fs *flag.FlagSet, c *commonFlags) {
 
 // registerMessagingFlags registers the outbound-payload flags (what gets sent).
 func registerMessagingFlags(fs *flag.FlagSet, c *commonFlags) {
-	fs.StringVar(&c.rpcMethod, "rpc-method", "", "JSON-RPC method name to send (id=1, jsonrpc=2.0)")
+	fs.StringVar(&c.rpcMethod, "rpc-method", "", "JSON-RPC method name to send (ids count from 1, jsonrpc=2.0)")
 	fs.StringVar(&c.rpcVersion, "rpc-version", c.rpcVersion, "JSON-RPC version for --rpc-method: 2.0 or 1.0")
 	fs.Var(&c.text, "t", "text message to send (repeatable in stream mode; @file or @- reads payload from a file or stdin)")
 	fs.Var(&c.text, "text", "text message to send (repeatable in stream mode; @file or @- reads payload from a file or stdin)")

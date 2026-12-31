@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -15,7 +16,7 @@ const (
 	rpcVersion1 = "1.0"
 )
 
-// rpcRequest2 is the JSON-RPC 2.0 request wsstat emits: a method with a fixed string id and
+// rpcRequest2 is the JSON-RPC 2.0 request wsstat emits: a method with a string id and
 // no params. Marshals to {"jsonrpc":"2.0","id":"1","method":...}.
 type rpcRequest2 struct {
 	JSONRPC string `json:"jsonrpc"`
@@ -32,13 +33,13 @@ type rpcRequest1 struct {
 	Params []any  `json:"params"`
 }
 
-// buildRPCRequest returns the request value to send for the given method and JSON-RPC version.
+// buildRPCRequest returns the request value to send for the given method, JSON-RPC version and id.
 // An unrecognized version falls back to 2.0.
-func buildRPCRequest(method, version string) any {
+func buildRPCRequest(method, version string, id int) any {
 	if version == rpcVersion1 {
-		return rpcRequest1{ID: 1, Method: method, Params: []any{}}
+		return rpcRequest1{ID: id, Method: method, Params: []any{}}
 	}
-	return rpcRequest2{JSONRPC: rpcVersion2, ID: "1", Method: method}
+	return rpcRequest2{JSONRPC: rpcVersion2, ID: strconv.Itoa(id), Method: method}
 }
 
 // versionAllowedOnDecode reports whether a decoded jsonrpc version string is acceptable. Strict

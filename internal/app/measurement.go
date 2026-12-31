@@ -44,7 +44,8 @@ func (c *Client) measureText(
 	}, nil
 }
 
-// measureJSON runs the JSON-RPC latency measurement flow. Responses are kept as text rather
+// measureJSON runs the JSON-RPC latency measurement flow. Each request has its own id, and its
+// response is the reply with that id. Responses are kept as text rather
 // than decoded, so large numbers and key order survive; the first is compacted to one line,
 // which is what -o raw emits for --rpc-method.
 func (c *Client) measureJSON(
@@ -52,13 +53,16 @@ func (c *Client) measureJSON(
 	target *url.URL,
 	header http.Header,
 ) (*MeasurementResult, error) {
-	req, err := json.Marshal(buildRPCRequest(c.rpcMethod, c.rpcVersion))
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	msgs := make([]string, c.count)
+	for i := range msgs {
+		req, err := json.Marshal(buildRPCRequest(c.rpcMethod, c.rpcVersion, i+1))
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+		msgs[i] = string(req)
 	}
-	msgs := slices.Repeat([]string{string(req)}, c.count)
 
-	opts := append(c.wsstatOptions(), wsstat.WithHeaders(header))
+	opts := append(c.wsstatOptions(), wsstat.WithHeaders(header), wsstat.WithMatchRPCID())
 	result, responses, err := wsstat.MeasureText(ctx, target, msgs, opts...)
 	if err != nil {
 		return nil, handleConnectionError(err, target.String())
