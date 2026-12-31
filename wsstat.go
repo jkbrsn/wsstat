@@ -761,6 +761,7 @@ func (ws *WSStat) pumpWrite(conn *websocket.Conn, write *wsWrite) (fallout bool,
 //
 // A WSStat instance is single-use: after a successful dial (or a Close), DialContext returns
 // an error; create a new instance to reconnect. A failed dial leaves the instance reusable.
+// A redirect fails the dial: it is not followed, and the error names its status and target.
 // Sets times: dialStart, wsHandshakeDone
 func (ws *WSStat) DialContext(
 	ctx context.Context, targetURL *url.URL, customHeaders http.Header,
@@ -814,14 +815,7 @@ func (ws *WSStat) DialContext(
 		// instance, which installs a fresh connection context.
 		ws.cancel()
 		ws.dialed.Store(false)
-		if resp != nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyBytes))
-			defer func() {
-				_ = resp.Body.Close()
-			}()
-			return fmt.Errorf("failed dial response '%s': %w", string(body), err)
-		}
-		return fmt.Errorf("failed to establish WebSocket connection: %w", err)
+		return dialError(targetURL, resp, err)
 	}
 	ws.timings.wsHandshakeDone = time.Now()
 	conn.SetReadLimit(ws.readLimit) // bound a single message; negative disables the limit
@@ -845,6 +839,48 @@ func (ws *WSStat) DialContext(
 	ws.result.Compression = resp.Header.Get("Sec-WebSocket-Extensions")
 
 	return nil
+}
+
+// isRedirect reports whether status is one net/http would follow to the response's Location.
+func isRedirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+// dialError describes a failed dial to target; resp is nil if the server did not answer.
+func dialError(target *url.URL, resp *http.Response, err error) error {
+	if resp == nil {
+		return fmt.Errorf("failed to establish WebSocket connection: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if isRedirect(resp.StatusCode) {
+		return redirectError(target, resp, err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyBytes))
+	return fmt.Errorf("failed dial response '%s': %w", string(body), err)
+}
+
+// redirectError describes a redirect that answered the handshake to target; err is the dial
+// error it caused. The server controls Location: userinfo is dropped, %q keeps control
+// characters from the terminal, and its precision bounds the length.
+func redirectError(target *url.URL, resp *http.Response, err error) error {
+	status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	// Resolved against target rather than with resp.Location, to keep the ws/wss scheme.
+	location := resp.Header.Get("Location")
+	u, parseErr := target.Parse(location)
+	// An opaque URL (http:user:pass@host) can hold credentials that User does not expose.
+	if location == "" || parseErr != nil || u.Opaque != "" {
+		return fmt.Errorf("server answered with a redirect (%s) without a valid Location: %w",
+			status, err)
+	}
+	u.User = nil
+	return fmt.Errorf("server answered with a redirect (%s) to %.2048q, not followed: %w",
+		status, u.String(), err)
 }
 
 // cloneHeaders preserves multi-value headers by copying each value individually.
@@ -1481,6 +1517,28 @@ type dialTarget struct {
 	addrs []string
 }
 
+// redirectTransport drops the body of a redirect, and a Location that does not parse. Dial
+// would wait for the body, which no error reports. http.Client parses Location before
+// consulting CheckRedirect, and would replace the response with an error that hides the status
+// and looks like a transport failure.
+type redirectTransport struct {
+	*http.Transport
+}
+
+// RoundTrip implements http.RoundTripper.
+func (t redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.Transport.RoundTrip(req)
+	if err != nil || !isRedirect(resp.StatusCode) {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	resp.Body = http.NoBody
+	if _, err := resp.Location(); err != nil {
+		resp.Header.Del("Location")
+	}
+	return resp, nil
+}
+
 // newHTTPClient builds the instrumented *http.Client that coder's websocket.Dial uses to
 // run the handshake. The transport's DialContext/DialTLSContext carry the per-phase timing
 // instrumentation for the DNS, TCP, and TLS phases, recorded on the context's dialAttempt.
@@ -1555,8 +1613,13 @@ func newHTTPClient(
 	}
 
 	return &http.Client{
-		Transport: transport,
+		Transport: redirectTransport{transport},
 		Timeout:   timeout, // overall handshake timeout
+		// Do not follow redirects: each hop would overwrite the phase timings and send the
+		// caller's headers to a target the caller did not name, possibly in plaintext.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 

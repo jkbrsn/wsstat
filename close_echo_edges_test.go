@@ -115,7 +115,7 @@ const (
 func gateWrites(t *testing.T, ws *WSStat) *atomic.Int32 {
 	t.Helper()
 	gate := &atomic.Int32{}
-	tr, ok := ws.httpClient.Transport.(*http.Transport)
+	tr, ok := ws.httpClient.Transport.(redirectTransport)
 	require.True(t, ok)
 	dial := tr.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

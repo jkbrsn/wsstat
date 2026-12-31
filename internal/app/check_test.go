@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -287,6 +288,31 @@ func TestRunCheckUpgradeRefused(t *testing.T) {
 	}
 	assert.Equal(t, 1, report.Failed())
 	assert.Equal(t, len(checkOrder)-1, report.Skipped())
+}
+
+// TestRunCheckRedirect asserts a redirect is a failed handshake, not a transport error, even when
+// its Location does not parse, and that the target is never contacted.
+func TestRunCheckRedirect(t *testing.T) {
+	for _, location := range []string{"/elsewhere", "http://[bad"} {
+		t.Run(location, func(t *testing.T) {
+			var followed atomic.Bool
+			target := newCheckServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" {
+					followed.Store(true)
+				}
+				w.Header().Set("Location", location)
+				w.WriteHeader(http.StatusFound)
+			})
+
+			report, err := newCheckClient().RunCheck(t.Context(), target)
+			require.NoError(t, err)
+			upgrade := entryByID(t, report, checkUpgrade)
+			assert.Equal(t, CheckFail, upgrade.Status)
+			assert.Contains(t, upgrade.Detail, "302 Found")
+			assert.Equal(t, len(checkOrder)-1, report.Skipped())
+			assert.False(t, followed.Load())
+		})
+	}
 }
 
 // silentHandler completes the handshake by hand but never answers pings, echoes, or the closing
