@@ -10,19 +10,19 @@ import (
 
 func TestBuildRPCRequest(t *testing.T) {
 	t.Run("2.0 default", func(t *testing.T) {
-		b, err := json.Marshal(buildRPCRequest("eth_blockNumber", "2.0"))
+		b, err := json.Marshal(buildRPCRequest("eth_blockNumber", "2.0", 1))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"jsonrpc":"2.0","id":"1","method":"eth_blockNumber"}`, string(b))
 	})
 
 	t.Run("unknown version falls back to 2.0", func(t *testing.T) {
-		b, err := json.Marshal(buildRPCRequest("m", ""))
+		b, err := json.Marshal(buildRPCRequest("m", "", 1))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"jsonrpc":"2.0","id":"1","method":"m"}`, string(b))
 	})
 
 	t.Run("1.0 omits version, integer id, empty params array", func(t *testing.T) {
-		b, err := json.Marshal(buildRPCRequest("getInfo", "1.0"))
+		b, err := json.Marshal(buildRPCRequest("getInfo", "1.0", 1))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"id":1,"method":"getInfo","params":[]}`, string(b))
 	})

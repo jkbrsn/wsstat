@@ -74,7 +74,9 @@ type Result struct {
 	WSHandshake   time.Duration // Time to perform WebSocket handshake
 
 	// MessageRTT is the mean time from a timed write to its read. It is 0 when the counts
-	// of timed writes and reads differ, since the pairing is then ambiguous.
+	// of timed writes and reads differ, since the pairing is then ambiguous. The read is the
+	// next message received, whether or not it answers the write, except where MeasureJSON or
+	// WithMatchRPCID matches it by JSON-RPC id.
 	MessageRTT time.Duration
 
 	// Cumulative durations over the connection timeline
@@ -82,7 +84,7 @@ type Result struct {
 	TCPConnected         time.Duration // Time until the TCP connection is established
 	TLSHandshakeDone     time.Duration // Time until the TLS handshake is completed
 	WSHandshakeDone      time.Duration // Time until the WS handshake is completed
-	FirstMessageResponse time.Duration // Time until the first message is received
+	FirstMessageResponse time.Duration // Time until the first timed read (see MessageRTT)
 	TotalTime            time.Duration // Total time from opening to closing the connection
 }
 

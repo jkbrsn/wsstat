@@ -7,12 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- (lib) `WithMatchRPCID` makes `MeasureText` take the reply with the request's id as the response to a JSON-RPC request.
+
 ### Changed
 
+- `--rpc-method` with `-c N` sends ids 1 to N instead of the same id in every request.
+- (lib) `MeasureJSON` returns an error for a message that cannot be encoded, instead of waiting for a response to it.
 - A redirect answer to the WebSocket handshake is no longer followed: every command and `DialContext` fail with an error naming the status and target, and `check` fails the handshake. Following it skewed the timings and sent custom headers to the target, even from `wss://` to `ws://`.
 
 ### Fixed
 
+- `--rpc-method` and (lib) `MeasureJSON` report the RTT and response of the reply with the request's id. A greeting or notification that arrived first used to be taken for the reply. If no reply with the id arrives within the timeout, the error says so.
 - (lib) A dial that times out or is canceled no longer races with `ExtractResult` and `Close`, or overwrites the timings, addresses and TLS state of a retry on the same instance.
 
 ## [3.5.0] - 2026-12-16

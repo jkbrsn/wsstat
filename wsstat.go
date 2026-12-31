@@ -162,6 +162,7 @@ type WSStat struct {
 	validateUTF8   bool              // validate UTF-8 on inbound text frames
 	unboundedReads bool              // drop the read pump's per-read timeout (long-lived sessions)
 	discardReads   bool              // drop unclaimed inbound data frames instead of queueing them
+	matchRPCID     bool              // MeasureText pairs JSON-RPC requests with replies by id
 	invalidUTF8    atomic.Int64      // count of text frames that failed UTF-8 validation
 
 	// Close-handshake frame, settable via CloseWith before teardown. A single pointer so
@@ -258,6 +259,7 @@ func New(opts ...Option) *WSStat {
 		validateUTF8:              cfg.validateUTF8,
 		unboundedReads:            cfg.unboundedReads,
 		discardReads:              cfg.discardReads,
+		matchRPCID:                cfg.matchRPCID,
 		subscriptions:             make(map[string]*subscriptionState),
 		subscriptionArchive:       make(map[string]SubscriptionStats),
 		defaultSubscriptionBuffer: defaultSubscriptionBufferSize,
@@ -1166,9 +1168,6 @@ func (ws *WSStat) ReceivedCloseStatus() int {
 // The timing is the frame's arrival in the read pump, not the moment the consumer drained
 // the channel, so time spent buffered does not inflate MessageRTT.
 func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
-	if msg == nil {
-		return 0, nil, ErrClosed
-	}
 	if msg.torn {
 		return msg.messageType, nil, closedErr(msg.err)
 	}
@@ -1189,19 +1188,29 @@ func (ws *WSStat) handleRead(msg *wsRead) (int, []byte, error) {
 // connection context's error (context.Canceled after Close).
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessage() (int, []byte, error) {
+	msg, err := ws.nextRead(nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	return ws.handleRead(msg)
+}
+
+// nextRead takes the next read off readChan without recording a timing. If expire fires while
+// it waits, it returns a read that failed with context.DeadlineExceeded.
+func (ws *WSStat) nextRead(expire <-chan time.Time) (*wsRead, error) {
 	// Drain a buffered read/error first: readPump enqueues an inbound error and then closes,
 	// so checking closed before draining could mask a real close/read-limit error as ErrClosed.
 	select {
 	case msg := <-ws.readChan:
-		return ws.handleRead(msg)
+		return msg, nil
 	default:
 	}
 	if ws.closed.Load() {
 		// After the caller's own Close nothing ended the connection: plain ErrClosed.
-		return 0, nil, closedErr(ws.terminalErr())
+		return nil, closedErr(ws.terminalErr())
 	}
 	if ws.conn.Load() == nil {
-		return 0, nil, ErrConnectionNotEstablished
+		return nil, ErrConnectionNotEstablished
 	}
 	select {
 	case <-ws.ctx.Done():
@@ -1210,9 +1219,11 @@ func (ws *WSStat) ReadMessage() (int, []byte, error) {
 		if cause == nil {
 			cause = ws.ctx.Err()
 		}
-		return 0, nil, closedErr(cause)
+		return nil, closedErr(cause)
 	case msg := <-ws.readChan:
-		return ws.handleRead(msg)
+		return msg, nil
+	case <-expire:
+		return &wsRead{err: context.DeadlineExceeded}, nil
 	}
 }
 
@@ -1227,7 +1238,7 @@ func closedErr(cause error) error {
 }
 
 // decodeRead unmarshals a successful read result as JSON, propagating any read error.
-func decodeRead(_ int, data []byte, readErr error) (any, error) {
+func decodeRead(data []byte, readErr error) (any, error) {
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -1243,7 +1254,8 @@ func decodeRead(_ int, data []byte, readErr error) (any, error) {
 // ReadMessage and decode the data yourself.
 // Sets time: MessageReads
 func (ws *WSStat) ReadMessageJSON() (any, error) {
-	return decodeRead(ws.ReadMessage())
+	_, p, err := ws.ReadMessage()
+	return decodeRead(p, err)
 }
 
 // ExtractResult calculate the current results and returns a copy of the Result object.
@@ -1829,6 +1841,8 @@ type options struct {
 	// discardReads drops inbound data frames not claimed by a subscription instead of
 	// queueing them on the read channel, for sessions that never call ReadMessage.
 	discardReads bool
+	// matchRPCID makes MeasureText pair JSON-RPC requests with their replies by id.
+	matchRPCID bool
 }
 
 // WithBufferSize sets the buffer size for the read and write channels. A negative value is
@@ -1857,6 +1871,11 @@ func WithUnboundedReads() Option { return func(o *options) { o.unboundedReads = 
 // from a chatty peer; the blocked read pump then stops calling Read, which also starves
 // pong control-frame processing. Error reads are still delivered to the read channel.
 func WithDiscardReads() Option { return func(o *options) { o.discardReads = true } }
+
+// WithMatchRPCID makes MeasureText treat a message that is a JSON-RPC request as MeasureJSON
+// always does: its response is the reply with the same id, not the next message received. It
+// has no effect on other messages or on the methods of WSStat.
+func WithMatchRPCID() Option { return func(o *options) { o.matchRPCID = true } }
 
 // WithCloseGrace bounds how long Close waits for the peer's closing-handshake echo
 // before forcing the connection shut. Zero or negative fires the teardown immediately

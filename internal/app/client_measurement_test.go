@@ -142,6 +142,51 @@ func TestMeasureJSON(t *testing.T) {
 	})
 }
 
+// TestMeasureJSONSkipsUnrelated greets first and repeats the previous reply before each new one,
+// so only distinct ids tell the replies apart.
+func TestMeasureJSONSkipsUnrelated(t *testing.T) {
+	const delay = 50 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		last := map[string]any{"event": "hello"}
+		for {
+			if err := wsjson.Write(r.Context(), conn, last); err != nil {
+				return
+			}
+			var msg map[string]any
+			if err := wsjson.Read(r.Context(), conn, &msg); err != nil {
+				return
+			}
+			time.Sleep(delay)
+			last = map[string]any{"id": msg["id"], "result": "ok"}
+			if err := wsjson.Write(r.Context(), conn, last); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	wsURL, err := url.Parse("ws" + strings.TrimPrefix(server.URL, "http"))
+	require.NoError(t, err)
+
+	for version, want := range map[string]string{
+		"2.0": `{"id":"1","result":"ok"}`, "1.0": `{"id":1,"result":"ok"}`,
+	} {
+		t.Run(version, func(t *testing.T) {
+			client := NewClient(
+				WithRPCMethod("m"), WithRPCVersion(version), WithCount(3))
+			result, err := client.measureJSON(t.Context(), wsURL, nil)
+			require.NoError(t, err)
+			assert.Equal(t, want, result.Response)
+			assert.Equal(t, 3, result.Result.MessageCount)
+			assert.GreaterOrEqual(t, result.Result.MessageRTT, delay)
+		})
+	}
+}
+
 func TestMeasurePing(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})

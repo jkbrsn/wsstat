@@ -92,7 +92,7 @@ const (
 // printInputFlags prints the outbound-payload section with the mode's -t description.
 func printInputFlags(w io.Writer, textDesc string) {
 	fmt.Fprintln(w, "Input (choose one):")
-	fmt.Fprintln(w, "      --rpc-method <string>      JSON-RPC method name to send (id=1, jsonrpc=2.0)")
+	fmt.Fprintln(w, "      --rpc-method <string>      JSON-RPC method name to send (ids count from 1, jsonrpc=2.0)")
 	fmt.Fprintln(w, "      --rpc-version <string>     JSON-RPC version for --rpc-method: 2.0 or 1.0 [default: 2.0]")
 	fmt.Fprintln(w, "  -t, --text <string>            "+textDesc)
 	fmt.Fprintln(w)

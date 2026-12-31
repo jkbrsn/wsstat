@@ -152,6 +152,14 @@ watches ping/pong latency over time. `wsstat check <url>` runs observational RFC
 In measure mode, `-c N` aggregates timing across all interactions; the response
 printed is the first one (measure does not concatenate responses).
 
+With `--rpc-method`, the message RTT is the time from sending a request to the
+reply with the same `id` (or an error with a null or missing `id`). Other messages, such as a
+greeting or a notification, are skipped and not counted. If no such reply arrives
+within `--timeout`, the run fails. With `-t`, even when the payload is JSON,
+wsstat cannot tell which message is the answer: the RTT is the time to the next
+message received, so on a server that sends messages of its own it can be too
+short, and the response shown can be one of those messages.
+
 ### Stream Mode
 
 Long-lived streaming endpoints are exercised with the `stream` subcommand:

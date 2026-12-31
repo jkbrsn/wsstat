@@ -37,7 +37,9 @@ The library exposes two surfaces, split along **connection lifecycle** (see
   `Close`. The handle is held across the interaction.
 - **One-shot API** — free functions (`MeasureText` / `MeasureJSON` / `MeasurePing`) for
   fire-and-forget measurement. Each owns the entire dial → send → read → close lifecycle, including
-  cleanup on every error path, and returns a `Result`. No handle outlives the call.
+  cleanup on every error path, and returns a `Result`. No handle outlives the call. `MeasureJSON`,
+  and `MeasureText` with `WithMatchRPCID`, pair a JSON-RPC request with its reply by id (`rpc.go`);
+  the connection API knows nothing of payloads.
 
 The split is deliberate: a one-shot modelled as a method would make `WSStat` a single-use receiver,
 and centralising the lifecycle in one free function is the single place to get teardown right. The
