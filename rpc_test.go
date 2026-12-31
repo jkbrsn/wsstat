@@ -177,6 +177,7 @@ func TestIsRPCReply(t *testing.T) {
 		{"no id in frame", v2 + `1}`, `{"result":0}`, true, false},
 		{"error without readable id", v2 + `1}`, `{"id":null,"error":{"code":-32700}}`, true, true},
 		{"error without id", v2 + `1}`, `{"error":{"code":-32600}}`, true, true},
+		{"error with invalid id", v2 + `1}`, `{"id":false,"error":{"code":1}}`, true, false},
 		{"reply naming the method", v2 + `1}`, `{"id":1,"method":"m","result":0}`, true, true},
 		{"null id, no error", v2 + `1}`, `{"id":null,"result":0}`, true, false},
 		{"peer's own request", v2 + `1}`, `{"jsonrpc":"2.0","method":"ping","id":1}`, true, false},

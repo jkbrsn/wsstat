@@ -108,11 +108,10 @@ func isRPCReply(frame, req []byte, ids []any) bool {
 		if m["method"] != nil && m["result"] == nil && m["error"] == nil {
 			return false
 		}
-		id := rpcID(m["id"])
-		if id == nil {
+		if id := string(m["id"]); id == "" || id == "null" {
 			return startsWith(m["error"], '{')
 		}
-		return slices.Contains(ids, id)
+		return slices.Contains(ids, rpcID(m["id"]))
 	})
 }
 
