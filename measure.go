@@ -52,10 +52,14 @@ func MeasureText(
 // The response to a JSON-RPC request is the reply with the same id. Messages received before it
 // are skipped and count in neither the responses nor the Result's round trips. If no such reply
 // arrives within the timeout (see WithTimeout; WithUnboundedReads lifts it), the error says so
-// and wraps context.DeadlineExceeded. An error with a null id, as servers send for a request
-// they cannot read, also counts as the reply. A batch is answered by the first message that
-// replies to any of its requests. Anything else, including a notification or a request with a
-// null id, has no id to match, and its response is the next message received.
+// and wraps context.DeadlineExceeded. An error with a null or missing id, as servers send for
+// a request they cannot read, also counts as the reply. A batch is answered by the first message
+// that replies to any of its requests.
+//
+// A JSON-RPC request is an object with a string "method", a string or number "id", and either a
+// "jsonrpc" member of "2.0" or "1.0" or, without that member, a "params" array. The response to
+// anything else, including a notification or a request with a null id, is the next message
+// received.
 //
 // Response numbers decode as float64, which loses precision beyond 2^53. For exact numbers,
 // use MeasureText and decode the responses yourself.

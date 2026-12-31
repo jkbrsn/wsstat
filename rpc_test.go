@@ -17,7 +17,7 @@ import (
 
 // rpcServer greets each connection, then hands every message received to reply.
 func rpcServer(
-	t *testing.T, reply func(req string, n int, send func(string)),
+	t *testing.T, reply func(req string, n int, send func(string) error),
 ) *url.URL {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,10 +26,10 @@ func rpcServer(
 			return
 		}
 		defer func() { _ = conn.CloseNow() }()
-		send := func(s string) {
-			_ = conn.Write(context.Background(), websocket.MessageText, []byte(s))
+		send := func(s string) error {
+			return conn.Write(context.Background(), websocket.MessageText, []byte(s))
 		}
-		send(`{"event":"status","status":"online"}`)
+		_ = send(`{"event":"status","status":"online"}`)
 		for n := 0; ; n++ {
 			_, p, err := conn.Read(context.Background())
 			if err != nil {
@@ -47,7 +47,7 @@ func rpcServer(
 func TestMeasureJSONMatchesReplyID(t *testing.T) {
 	t.Parallel()
 	const delay = 100 * time.Millisecond
-	target := rpcServer(t, func(_ string, n int, send func(string)) {
+	target := rpcServer(t, func(_ string, n int, send func(string) error) {
 		replies := []string{
 			`{"jsonrpc":"2.0","id":1,"result":"a"}`,
 			`{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"b"}}`,
@@ -56,12 +56,12 @@ func TestMeasureJSONMatchesReplyID(t *testing.T) {
 		// Out of order: the other requests' replies, stale or early, come first.
 		for i, r := range replies {
 			if i != n {
-				send(r)
+				_ = send(r)
 			}
 		}
-		send("not json")
+		_ = send("not json")
 		time.Sleep(delay)
-		send(replies[n])
+		_ = send(replies[n])
 	})
 
 	req := func(id int) any { return map[string]any{"jsonrpc": "2.0", "id": id, "method": "m"} }
@@ -79,7 +79,9 @@ func TestMeasureJSONMatchesReplyID(t *testing.T) {
 func TestMeasureTextMatchRPCID(t *testing.T) {
 	t.Parallel()
 	const req, reply = `{"id":"x","method":"m","params":[]}`, `{"id":"x","result":1.0}`
-	target := rpcServer(t, func(_ string, _ int, send func(string)) { send(reply) })
+	target := rpcServer(t, func(_ string, _ int, send func(string) error) {
+		_ = send(reply)
+	})
 
 	_, responses, err := MeasureText(t.Context(), target, []string{req}, WithMatchRPCID())
 	require.NoError(t, err)
@@ -95,15 +97,40 @@ func TestMeasureTextMatchRPCID(t *testing.T) {
 	assert.Equal(t, []string{greeting}, responses)
 }
 
+// TestMeasureJSONReusedID has the server duplicate its first reply, so the copy is already there
+// when the second request goes out with the same id.
+func TestMeasureJSONReusedID(t *testing.T) {
+	t.Parallel()
+	target := rpcServer(t, func(_ string, n int, send func(string) error) {
+		if n == 0 {
+			_ = send(`{"id":1,"result":"first"}`)
+			_ = send(`{"id":1,"result":"duplicate"}`)
+			return
+		}
+		_ = send(`{"id":1,"result":"second"}`)
+	})
+	ws := New()
+	defer ws.Close()
+	require.NoError(t, ws.DialContext(t.Context(), target, nil))
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"m"}`)
+
+	_, err := ws.exchange(req, rpcRequestIDs(req))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(ws.readChan) == 1 },
+		time.Second, time.Millisecond)
+	p, err := ws.exchange(req, rpcRequestIDs(req))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":1,"result":"second"}`, string(p))
+}
+
 func TestMeasureJSONNoMatchingReply(t *testing.T) {
 	t.Parallel()
 	const timeout = 300 * time.Millisecond
-	cases := map[string]func(string, int, func(string)){
-		"silent": func(string, int, func(string)) {},
+	cases := map[string]func(string, int, func(string) error){
+		"silent": func(string, int, func(string) error) {},
 		// Each frame restarts the read pump's own timeout, so only the overall bound ends this.
-		"chatty": func(_ string, _ int, send func(string)) {
-			for range 200 {
-				send(`{"jsonrpc":"2.0","method":"tick"}`)
+		"chatty": func(_ string, _ int, send func(string) error) {
+			for send(`{"jsonrpc":"2.0","method":"tick"}`) == nil {
 				time.Sleep(10 * time.Millisecond)
 			}
 		},
@@ -149,6 +176,8 @@ func TestIsRPCReply(t *testing.T) {
 		{"big ids equal", v2 + big + `}`, `{"id":` + big + `,"result":0}`, true, true},
 		{"no id in frame", v2 + `1}`, `{"result":0}`, true, false},
 		{"error without readable id", v2 + `1}`, `{"id":null,"error":{"code":-32700}}`, true, true},
+		{"error without id", v2 + `1}`, `{"error":{"code":-32600}}`, true, true},
+		{"reply naming the method", v2 + `1}`, `{"id":1,"method":"m","result":0}`, true, true},
 		{"null id, no error", v2 + `1}`, `{"id":null,"result":0}`, true, false},
 		{"peer's own request", v2 + `1}`, `{"jsonrpc":"2.0","method":"ping","id":1}`, true, false},
 		{"echo", v2 + `1}`, v2 + `1}`, true, true},
@@ -158,6 +187,7 @@ func TestIsRPCReply(t *testing.T) {
 		{"null id", v2 + `null}`, "", false, false},
 		{"notification", `{"jsonrpc":"2.0","method":"m"}`, "", false, false},
 		{"not JSON-RPC", `{"id":1,"method":"m"}`, "", false, false},
+		{"other version", `{"jsonrpc":false,"id":1,"method":"m"}`, "", false, false},
 		{"not an object", `1`, "", false, false},
 	}
 	for _, tc := range cases {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -17,18 +16,21 @@ const maxExactFloat = 1 << 53
 // exchange sends msg as a text frame and returns the response to it: the reply to one of ids
 // if there are any, otherwise the next message received.
 func (ws *WSStat) exchange(msg []byte, ids []any) ([]byte, error) {
+	sent := time.Now()
 	ws.WriteMessage(TextMessage, msg)
 	if len(ids) == 0 {
 		_, p, err := ws.ReadMessage()
 		return p, err
 	}
-	return ws.readReply(msg, ids)
+	return ws.readReply(msg, ids, sent)
 }
 
 // readReply reads until the reply to req arrives, dropping other messages without recording a
-// read timing for them. The read timeout bounds the whole wait: the read pump's own bound
-// restarts with every frame, so a peer that keeps sending would never trip it.
-func (ws *WSStat) readReply(req []byte, ids []any) ([]byte, error) {
+// read timing for them. One that arrived before req was sent is never the reply, even if its id
+// matches (a duplicate reply to an earlier request with the same id). The read timeout bounds
+// the whole wait: the read pump's own bound restarts with every frame, so a peer that keeps
+// sending would never trip it.
+func (ws *WSStat) readReply(req []byte, ids []any, sent time.Time) ([]byte, error) {
 	var (
 		expire   <-chan time.Time
 		deadline time.Time
@@ -36,7 +38,7 @@ func (ws *WSStat) readReply(req []byte, ids []any) ([]byte, error) {
 	if !ws.unboundedReads {
 		timer := time.NewTimer(ws.timeout)
 		defer timer.Stop()
-		expire, deadline = timer.C, time.Now().Add(ws.timeout)
+		expire, deadline = timer.C, sent.Add(ws.timeout)
 	}
 	for skipped := 0; ; skipped++ {
 		msg, err := ws.nextRead(expire)
@@ -44,10 +46,13 @@ func (ws *WSStat) readReply(req []byte, ids []any) ([]byte, error) {
 			return nil, err
 		}
 		late := msg.err == nil && !deadline.IsZero() && msg.at.After(deadline)
-		if late || (!msg.torn && errors.Is(msg.err, context.DeadlineExceeded)) {
+		// Both read bounds return the bare sentinel. A wrapped one is some other timeout, such as
+		// that of a pong the peer does not take, and is reported as it is.
+		if late || (!msg.torn && msg.err == context.DeadlineExceeded) {
 			return nil, noReplyError(ids, ws.timeout, skipped)
 		}
-		if msg.err != nil || msg.torn || isRPCReply(msg.data, req, ids) {
+		if msg.err != nil || msg.torn ||
+			(!msg.at.Before(sent) && isRPCReply(msg.data, req, ids)) {
 			_, p, err := ws.handleRead(msg)
 			return p, err
 		}
@@ -78,7 +83,9 @@ func rpcRequestIDs(msg []byte) []any {
 		if !startsWith(m["method"], '"') {
 			continue
 		}
-		if _, ok := m["jsonrpc"]; !ok && !startsWith(m["params"], '[') {
+		version := string(m["jsonrpc"])
+		if version != `"2.0"` && version != `"1.0"` &&
+			(version != "" || !startsWith(m["params"], '[')) {
 			continue
 		}
 		if id := rpcID(m["id"]); id != nil {
@@ -89,22 +96,23 @@ func rpcRequestIDs(msg []byte) []any {
 }
 
 // isRPCReply reports whether frame answers req, whose ids are given. A batch is answered by the
-// first frame that replies to any of its requests. An error with a null id answers a request
-// the peer could not read, which can only be req, as one exchange runs at a time. An object
-// with a method is a request of the peer's own, whatever its id, unless the frame is req
-// itself, sent back by an echo server.
+// first frame that replies to any of its requests. An error with a null or missing id answers a
+// request the peer could not read, which can only be req, as one exchange runs at a time. An
+// object with a method and no outcome is a request of the peer's own, whatever its id, unless
+// the frame is req itself, sent back by an echo server.
 func isRPCReply(frame, req []byte, ids []any) bool {
 	if bytes.Equal(frame, req) {
 		return true
 	}
 	return slices.ContainsFunc(rpcObjects(frame), func(m map[string]json.RawMessage) bool {
-		if _, isRequest := m["method"]; isRequest {
+		if m["method"] != nil && m["result"] == nil && m["error"] == nil {
 			return false
 		}
-		if string(m["id"]) == "null" {
+		id := rpcID(m["id"])
+		if id == nil {
 			return startsWith(m["error"], '{')
 		}
-		return slices.Contains(ids, rpcID(m["id"]))
+		return slices.Contains(ids, id)
 	})
 }
 
