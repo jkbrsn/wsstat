@@ -1517,9 +1517,10 @@ type dialTarget struct {
 	addrs []string
 }
 
-// redirectTransport drops a Location that does not parse from a redirect. http.Client parses
-// it before consulting CheckRedirect, and would replace the response with an error that hides
-// the status and looks like a transport failure.
+// redirectTransport drops the body of a redirect, and a Location that does not parse. Dial
+// would wait for the body, which no error reports. http.Client parses Location before
+// consulting CheckRedirect, and would replace the response with an error that hides the status
+// and looks like a transport failure.
 type redirectTransport struct {
 	*http.Transport
 }
@@ -1530,6 +1531,8 @@ func (t redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if err != nil || !isRedirect(resp.StatusCode) {
 		return resp, err
 	}
+	_ = resp.Body.Close()
+	resp.Body = http.NoBody
 	if _, err := resp.Location(); err != nil {
 		resp.Header.Del("Location")
 	}

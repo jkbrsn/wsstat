@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
@@ -81,4 +82,24 @@ func TestDialRedirectLocation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDialRedirectStalledBody asserts a redirect whose body never arrives fails the dial at once.
+// Reading the body would take coder's full 3s limit.
+func TestDialRedirectStalledBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/v2")
+		w.WriteHeader(http.StatusFound)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	u, err := url.Parse("ws" + strings.TrimPrefix(srv.URL, "http"))
+	require.NoError(t, err)
+
+	ws := New()
+	defer ws.Close()
+	start := time.Now()
+	require.ErrorContains(t, ws.DialContext(t.Context(), u, nil), "302 Found")
+	assert.Less(t, time.Since(start), 3*time.Second)
 }
